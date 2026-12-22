@@ -393,6 +393,35 @@ impl World {
             .map_err(WorldError::Data)
     }
 
+    /// Copy the current data into a snapshot paired with a dedicated,
+    /// structurally identical immutable render model.
+    ///
+    /// The interactive viewer uses this so the physics model stays uniquely
+    /// owned by the simulation thread and can be tuned safely.
+    pub fn render_snapshot_with_model(
+        &self,
+        render_model: Arc<MujocoModel>,
+    ) -> Result<MujocoSnapshot, WorldError> {
+        MujocoSnapshot::new_visual(render_model, &self.model, &self.data)
+            .map_err(WorldError::Data)
+    }
+
+    /// Set one geom's friction on the physics model.
+    ///
+    /// Returns `false` if the model is currently shared with a snapshot or the
+    /// geom/friction values are invalid. The next physics step uses the new
+    /// values; no `qpos`/`qvel` state is modified.
+    pub fn set_geom_friction(
+        &mut self,
+        geom_id: usize,
+        friction: [f64; 3],
+    ) -> bool {
+        let Some(model) = Arc::get_mut(&mut self.model) else {
+            return false;
+        };
+        model.set_geom_friction(geom_id, friction)
+    }
+
     fn is_robot_body_id(&self, body: usize) -> bool {
         self.model
             .find_body("robot_base")

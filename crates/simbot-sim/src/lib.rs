@@ -20,9 +20,9 @@ pub use camera::{
     RgbImage,
 };
 pub use ffi::{
-    FreeCamera, MujocoBuildInfo, MujocoSnapshot, RenderContext, RenderScene,
-    SurfacelessEglContext, build_info, header_version, runtime_version,
-    runtime_version_string,
+    CameraAction, FreeCamera, FreeCameraController, MujocoBuildInfo,
+    MujocoSnapshot, RenderContext, RenderScene, SurfacelessEglContext,
+    build_info, header_version, runtime_version, runtime_version_string,
 };
 pub use ik::{
     ArmFk, ArmIkSolution, ArmKinematics, ArmSide, IkError, PalmTarget,
@@ -37,7 +37,7 @@ pub use state::{
     ContactMetrics, ContactSummary, CubeState, HingeAngle, JointState,
     RobotState, StateSnapshot,
 };
-pub use viewer::{SnapshotSlot, Viewer, ViewerError};
+pub use viewer::{SnapshotSlot, Viewer, ViewerControl, ViewerError};
 
 /// Documented M1 rest-stability limits used by `sim-check` and tests.
 pub mod stability_limits {

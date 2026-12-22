@@ -94,7 +94,7 @@ M4-M6. See [docs/milestones/M3.md](docs/milestones/M3.md) and
   complete JSON. The 0.75 skeleton confidence threshold rejected a legal 0.55
   plan; M3 calibrated it to 0.50 while 0.35/0.42 outputs remain rejected.
 - Offline `CARGO_NET_OFFLINE=true scripts/check` passed on stable 1.100.1 and
-  nightly 1.103.0 (formatting, clippy `-D warnings`, 130 passed / 0 failed /
+  nightly 1.103.0 (formatting, clippy `-D warnings`, 152 passed / 0 failed /
   2 ignored tests). The two loopback-socket tests passed when run with loopback
   permission:
   - `cargo test -p simbot-core --test m3_mock_server -- --ignored` (real
@@ -116,8 +116,9 @@ M4-M6. See [docs/milestones/M3.md](docs/milestones/M3.md) and
   `assets/robots/simbot/`: fixed torso/pedestal, two custom 7-DoF arms, two
   custom 15-DoF five-finger hands (`simbot_hand_v1`), 2-DoF neck/head, exactly
   two 65 mm-baseline eye cameras (`eye_left`, `eye_right`), 46 bounded position
-  actuators, model-derived arm IK reachability, offscreen stereo capture via
-  `simbot capture`, and an optional debug viewer via `simbot view`. See
+  actuators, model-derived arm IK reachability, smooth capsule/ellipsoid/sphere
+  robot geometry, offscreen stereo capture via `simbot capture`, and an
+  optional `microduck-rust-rl`-style MuJoCo viewer via `simbot view`. See
   [docs/milestones/M1.md](docs/milestones/M1.md) and
   [docs/milestones/M2.md](docs/milestones/M2.md).
 
@@ -159,7 +160,8 @@ assets/
     hand_left.xml, hand_right.xml    custom 15-DoF five-finger hands
 crates/
   simbot-sim/               MuJoCo FFI, world/stepping, state, audit, oracle,
-                            model-derived IK, offscreen cameras, debug viewer
+                            model-derived IK, offscreen cameras, winit/glutin/
+                            egui debug viewer
   simbot-core/              config, redaction, DeepSeek key/probe/client,
                             protocol types/validation, prompts, JPEG encoding,
                             replay, offline oracle scoring
@@ -211,15 +213,23 @@ cargo run -p simbot-cli -- capture --poses 3 --output captures
 cargo run -p simbot-cli -- observe --output captures/m3
 cargo run -p simbot-cli -- observe --scramble d-layer --output captures/m3-d
 cargo run -p simbot-cli -- observe --replay tests/recorded_deepseek/m3_valid_bundle.json --scramble d-layer --output captures/m3-replay
-cargo run -p simbot-cli -- view --seconds 30
+cargo run -p simbot-cli -- view
 ```
 
 ### Running the robot in MuJoCo
 
-- Built-in debug viewer (opens the M2 robot + cube scene in a desktop window):
-  `cargo run -p simbot-cli -- view --seconds 30`. It uses the configured scene
-  and exits 1 with `debug viewer unavailable` if no X11/Wayland display is
-  reachable.
+- Built-in debug viewer (opens the M2 robot + cube scene in a 1280x720 desktop
+  window): `cargo run -p simbot-cli -- view`. It stays open until closed;
+  `--seconds <N>` adds an optional timed exit. Like `microduck-rust-rl`, it uses
+  winit/glutin, an egui control panel, MuJoCo free-camera controls, and a
+  checker groundplane with the reference skybox, haze, and directional lighting.
+  The floor remains 0.75 m below SimBot's mat top so table and robot physics are
+  unchanged. It exits 1 with `debug viewer unavailable` if no X11/Wayland
+  display is reachable.
+- Viewer controls: left drag orbits, right drag pans, middle drag or the wheel
+  zooms, one-finger touch orbits, and two-finger pinch zooms. The collapsed left
+  panel opens for pause/single-step and per-geom sliding, torsional, and rolling
+  friction sliders.
 - MuJoCo's native viewer (if installed and a display is available):
   `simulate assets/robots/simbot/scene.xml`.
 - Headless simulation check with the robot at home:
@@ -258,7 +268,7 @@ and the simulator oracle is used only for local evaluation, never in requests.
 - `capture --poses <N>` (3-9, default 3) settles the neck at each pose and
   writes `eye_left`/`eye_right` PNGs, per-view JSON sidecars, and
   `manifest.json` under `--output` (default `captures/`).
-- `view` is an optional winit/glutin debug viewer reading copied snapshots
+- `view` is an optional winit/glutin/egui debug viewer reading copied snapshots
   through a non-blocking latest-wins slot. It is not part of perception.
 - `doctor` reports Rust/Cargo, MuJoCo FFI, clang/libclang, OpenGL/EGL, key
   presence/permission warnings (never the key), and config validation.

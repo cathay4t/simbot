@@ -13,6 +13,9 @@
     <body name="left_arm_shoulder_roll" pos="0 0 0">
       <joint name="left_arm_shoulder_roll" class="robot_arm_shoulder_joint"
              axis="0 1 0" range="-2.4 2.4"/>
+      <geom name="left_arm_shoulder_cap" type="ellipsoid"
+            pos="0 0 -0.035" size="0.040 0.038 0.048"
+            material="robot_shell" contype="0" conaffinity="0" mass="0"/>
       <geom name="left_arm_upper" type="capsule"
             fromto="0 0 -0.015 0 0 -0.295" size="0.036"
             material="robot_shell" class="robot_arm_geom"/>

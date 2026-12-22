@@ -12,20 +12,20 @@
           gravity="0 0 -9.81"/>
 
   <visual>
-    <global azimuth="165" elevation="-22" offwidth="640" offheight="480"/>
-    <headlight ambient="0.38 0.38 0.38" diffuse="0.72 0.72 0.72"
-               specular="0.12 0.12 0.12"/>
+    <global azimuth="-110" elevation="-20" offwidth="640" offheight="480"/>
+    <headlight ambient="0.3 0.3 0.3" diffuse="0.6 0.6 0.6"
+               specular="0 0 0"/>
+    <rgba haze="0.15 0.25 0.35 1"/>
     <quality shadowsize="2048" offsamples="0"/>
     <map znear="0.005" zfar="20"/>
   </visual>
 
+  <statistic center="0 -0.20 -0.02" extent="1.20" meansize="0.03"/>
+
   <worldbody>
-    <!-- Passive scene lighting for the eye cameras (no camera entities). -->
-    <light name="key_light" pos="0.55 -0.55 1.25" dir="-0.35 0.35 -1"
-           directional="true" diffuse="0.65 0.64 0.62" specular="0.25 0.25 0.25"/>
-    <light name="fill_light" pos="-0.55 0.20 0.85" dir="0.30 -0.20 -1"
-           directional="true" diffuse="0.45 0.48 0.55" specular="0.10 0.10 0.10"
-           castshadow="false"/>
+    <!-- Directional light, haze, skybox, and checker groundplane match
+         microduck-rust-rl; azimuth -110 shows SimBot from a front quarter. -->
+    <light name="sun" pos="0 0 3.5" dir="0 0 -1" directional="true"/>
   </worldbody>
 
   <contact>

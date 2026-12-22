@@ -17,6 +17,9 @@ publish = false
 [workspace.dependencies]
 base64 = "0.22"
 clap = { version = "4.6", features = ["derive"] }
+egui = "0.36.2"
+egui-winit = { version = "0.36.2", default-features = false, features = ["wayland", "x11"] }
+egui_glow = { version = "0.36.2", features = ["x11", "winit", "wayland", "egui-winit"] }
 glutin = "0.32"
 glutin-winit = "0.5"
 glutin_egl_sys = "0.7"

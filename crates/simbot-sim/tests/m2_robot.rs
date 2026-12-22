@@ -172,6 +172,51 @@ fn robot_scene_matches_m2_topology_and_no_cheat_contract() {
 }
 
 #[test]
+fn robot_geometry_uses_only_smooth_shapes() {
+    let world = World::load_scene(robot_scene(), 1).expect("load robot scene");
+    let model = world.model();
+    let root = model.find_body("robot_base").expect("robot_base");
+    let mut checked = 0usize;
+    for geom in 0..model.ngeom() {
+        let Some(body) = model.geom_bodyid(geom) else {
+            continue;
+        };
+        let mut current = Some(body);
+        let mut is_robot = false;
+        while let Some(id) = current {
+            if id == root {
+                is_robot = true;
+                break;
+            }
+            if id == 0 {
+                break;
+            }
+            current = model.body_parent(id);
+        }
+        if !is_robot {
+            continue;
+        }
+        checked += 1;
+        let name = model
+            .geom_name(geom)
+            .unwrap_or_else(|| format!("geom {geom}"));
+        assert!(
+            matches!(
+                model.geom_type(geom),
+                Some(
+                    simbot_sim::ffi::GEOM_SPHERE
+                        | simbot_sim::ffi::GEOM_CAPSULE
+                        | simbot_sim::ffi::GEOM_ELLIPSOID
+                )
+            ),
+            "robot geom `{name}` uses a non-smooth primitive; use capsules, \
+             ellipsoids, or spheres"
+        );
+    }
+    assert!(checked >= 50, "expected robot geoms, checked {checked}");
+}
+
+#[test]
 fn runtime_scene_rejects_environment_joint_and_actuator() {
     let directory = tempdir().expect("tempdir");
     let assets = directory.path().join("assets");

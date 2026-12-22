@@ -328,6 +328,19 @@ fn view_rejects_nonpositive_duration() {
     assert!(stderr.contains("positive finite"), "{stderr}");
 }
 
+#[test]
+fn view_rejects_out_of_range_duration_before_opening_desktop() {
+    let output = simbot()
+        .current_dir(workspace_root())
+        .args(["view", "--seconds", "1e300"])
+        .output()
+        .expect("run view");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(1));
+    assert!(stderr.contains("out of range"), "{stderr}");
+    assert!(!stderr.contains("debug viewer unavailable"), "{stderr}");
+}
+
 fn decode_png_rgb(path: &Path) -> (u32, u32, Vec<u8>) {
     let file = fs::File::open(path).expect("open png");
     let decoder = png::Decoder::new(std::io::BufReader::new(file));

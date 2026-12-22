@@ -23,6 +23,7 @@ use std::{
     sync::Arc,
 };
 
+use egui_glow::glow::{self, HasContext};
 use glutin::{
     config::Config as GlutinConfig,
     context::{ContextAttributesBuilder, NotCurrentContext},
@@ -52,6 +53,12 @@ pub const CONE_ELLIPTIC: i32 = mjtCone_mjCONE_ELLIPTIC as i32;
 
 /// MuJoCo geom type constant for a plane.
 pub const GEOM_PLANE: i32 = mjtGeom_mjGEOM_PLANE as i32;
+/// MuJoCo geom type constant for a sphere.
+pub const GEOM_SPHERE: i32 = mjtGeom_mjGEOM_SPHERE as i32;
+/// MuJoCo geom type constant for a capsule.
+pub const GEOM_CAPSULE: i32 = mjtGeom_mjGEOM_CAPSULE as i32;
+/// MuJoCo geom type constant for an ellipsoid.
+pub const GEOM_ELLIPSOID: i32 = mjtGeom_mjGEOM_ELLIPSOID as i32;
 /// MuJoCo geom type constant for a box.
 pub const GEOM_BOX: i32 = mjtGeom_mjGEOM_BOX as i32;
 /// MuJoCo geom type constant for a mesh.
@@ -726,6 +733,74 @@ impl MujocoModel {
             return None;
         }
         self.arr3_at(self.model().geom_friction, geom_id)
+    }
+
+    /// All geom names in model order, with a stable fallback for unnamed
+    /// geoms.
+    pub fn geom_names(&self) -> Vec<String> {
+        (0..self.ngeom())
+            .map(|geom| {
+                self.geom_name(geom)
+                    .unwrap_or_else(|| format!("geom {geom}"))
+            })
+            .collect()
+    }
+
+    /// Set one geom's sliding, torsional, and rolling friction in place.
+    ///
+    /// The exclusive `&mut self` borrow guarantees no physics or rendering
+    /// reader is using the model while the friction array is rewritten.
+    pub fn set_geom_friction(
+        &mut self,
+        geom_id: usize,
+        friction: [f64; 3],
+    ) -> bool {
+        if geom_id >= self.ngeom()
+            || !friction
+                .iter()
+                .all(|value| value.is_finite() && *value >= 0.0)
+        {
+            return false;
+        }
+        let pointer = self.model().geom_friction;
+        if pointer.is_null() {
+            return false;
+        }
+        // SAFETY: `geom_id` is within `ngeom` and MuJoCo allocates three
+        // friction values per geom.
+        unsafe {
+            let slot = pointer.add(geom_id * 3);
+            slot.add(0).write(friction[0]);
+            slot.add(1).write(friction[1]);
+            slot.add(2).write(friction[2]);
+        }
+        true
+    }
+
+    /// True when two models have the same structural layout, so an `mjData`
+    /// buffer can be copied between them with `mjv_copyData`.
+    pub(crate) fn same_layout(&self, other: &Self) -> bool {
+        let left = self.model();
+        let right = other.model();
+        left.nq == right.nq
+            && left.nv == right.nv
+            && left.nu == right.nu
+            && left.na == right.na
+            && left.nbody == right.nbody
+            && left.njnt == right.njnt
+            && left.ngeom == right.ngeom
+            && left.nsite == right.nsite
+            && left.ncam == right.ncam
+            && left.nlight == right.nlight
+            && left.ntex == right.ntex
+            && left.nmat == right.nmat
+            && left.nmesh == right.nmesh
+            && left.nmeshvert == right.nmeshvert
+            && left.nmeshface == right.nmeshface
+            && left.nkey == right.nkey
+            && left.npair == right.npair
+            && left.nexclude == right.nexclude
+            && left.opt.timestep == right.opt.timestep
     }
 
     /// Geom local axis-aligned bounding box center and half-size.
@@ -1445,6 +1520,49 @@ impl MujocoData {
         }
     }
 
+    /// Copy visualization/state fields from a data buffer allocated for a
+    /// structurally identical model copy.
+    ///
+    /// This lets the interactive viewer keep an immutable render model while
+    /// the physics model remains exclusively owned by the simulation thread.
+    pub fn copy_visual_from_model(
+        &mut self,
+        model: &MujocoModel,
+        source_model: &MujocoModel,
+        source: &MujocoData,
+    ) -> Result<(), String> {
+        if !std::ptr::eq(self.model_raw, model.raw) {
+            return Err("MuJoCo destination model/data mismatch".to_owned());
+        }
+        if !std::ptr::eq(source.model_raw, source_model.raw) {
+            return Err("MuJoCo source model/data mismatch".to_owned());
+        }
+        if !model.same_layout(source_model) {
+            return Err(
+                "MuJoCo source and destination models differ in layout"
+                    .to_owned(),
+            );
+        }
+        // SAFETY: both data buffers are valid. Check the allocated buffer
+        // sizes before calling `mjv_copyData`, which requires equal sizes.
+        let (dest_buffer, dest_arena) =
+            unsafe { ((*self.raw).nbuffer, (*self.raw).narena) };
+        let (source_buffer, source_arena) =
+            unsafe { ((*source.raw).nbuffer, (*source.raw).narena) };
+        if dest_buffer != source_buffer || dest_arena != source_arena {
+            return Err(
+                "MuJoCo source and destination data layouts differ".to_owned()
+            );
+        }
+        // SAFETY: `model` and `source_model` have identical layouts and both
+        // data buffers match; `mjv_copyData` copies state and visualization
+        // fields between them.
+        unsafe {
+            mjv_copyData(self.raw, model.raw, source.raw);
+        }
+        Ok(())
+    }
+
     /// Scalar generalized position of a hinge or slide joint.
     pub fn joint_position(
         &self,
@@ -1548,6 +1666,21 @@ impl MujocoSnapshot {
         Ok(Self { model, data })
     }
 
+    /// Create a snapshot that pairs copied state from `source` with a
+    /// structurally identical, dedicated render model.
+    pub fn new_visual(
+        render_model: Arc<MujocoModel>,
+        source_model: &MujocoModel,
+        source: &MujocoData,
+    ) -> Result<Self, String> {
+        let mut data = MujocoData::new(&render_model)?;
+        data.copy_visual_from_model(&render_model, source_model, source)?;
+        Ok(Self {
+            model: render_model,
+            data,
+        })
+    }
+
     /// Borrow the immutable model.
     pub fn model(&self) -> &MujocoModel {
         &self.model
@@ -1592,11 +1725,101 @@ pub struct FreeCamera {
 impl Default for FreeCamera {
     fn default() -> Self {
         Self {
-            lookat: [0.0, -0.05, 0.20],
-            distance: 1.6,
-            azimuth: 165.0,
-            elevation: -22.0,
+            lookat: [0.0, -0.20, -0.02],
+            distance: 1.80,
+            azimuth: -110.0,
+            elevation: -20.0,
             orthographic: false,
+        }
+    }
+}
+
+/// Interactive camera actions matching MuJoCo's viewer controls.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CameraAction {
+    /// Orbit vertically.
+    RotateVertical,
+    /// Orbit horizontally.
+    RotateHorizontal,
+    /// Pan vertically.
+    MoveVertical,
+    /// Pan horizontally.
+    MoveHorizontal,
+    /// Zoom in or out.
+    Zoom,
+}
+
+impl CameraAction {
+    fn raw(self) -> c_int {
+        match self {
+            Self::RotateVertical => mjtMouse__mjMOUSE_ROTATE_V as c_int,
+            Self::RotateHorizontal => mjtMouse__mjMOUSE_ROTATE_H as c_int,
+            Self::MoveVertical => mjtMouse__mjMOUSE_MOVE_V as c_int,
+            Self::MoveHorizontal => mjtMouse__mjMOUSE_MOVE_H as c_int,
+            Self::Zoom => mjtMouse__mjMOUSE_ZOOM as c_int,
+        }
+    }
+}
+
+/// Safe stateful free camera driven by `mjv_moveCamera`.
+pub struct FreeCameraController {
+    raw: mjvCamera,
+}
+
+impl FreeCameraController {
+    /// Start from MuJoCo's default free camera for `model`.
+    pub fn new(model: &MujocoModel) -> Self {
+        // SAFETY: zeroed POD is initialized by the default initializers.
+        let mut raw = unsafe { std::mem::zeroed() };
+        // SAFETY: `model` is valid and `raw` is a valid output.
+        unsafe {
+            mjv_defaultCamera(&mut raw);
+            mjv_defaultFreeCamera(model.raw, &mut raw);
+        }
+        Self { raw }
+    }
+
+    /// Replace the camera with explicit parameters.
+    pub fn set(&mut self, camera: FreeCamera) {
+        self.raw.type_ = CAMERA_FREE as c_int;
+        self.raw.fixedcamid = -1;
+        self.raw.trackbodyid = -1;
+        self.raw.lookat = camera.lookat;
+        self.raw.distance = camera.distance;
+        self.raw.azimuth = camera.azimuth;
+        self.raw.elevation = camera.elevation;
+        self.raw.orthographic = c_int::from(camera.orthographic);
+    }
+
+    /// Current camera parameters.
+    pub fn get(&self) -> FreeCamera {
+        FreeCamera {
+            lookat: self.raw.lookat,
+            distance: self.raw.distance,
+            azimuth: self.raw.azimuth,
+            elevation: self.raw.elevation,
+            orthographic: self.raw.orthographic != 0,
+        }
+    }
+
+    /// Apply one orbit/pan/zoom delta in MuJoCo's normalized viewport units.
+    pub fn move_by(
+        &mut self,
+        model: &MujocoModel,
+        action: CameraAction,
+        reldx: f64,
+        reldy: f64,
+    ) {
+        // SAFETY: `model` is valid and `self.raw` is an initialized free
+        // camera.
+        unsafe {
+            mjv_moveCamera(
+                model.raw,
+                action.raw(),
+                reldx,
+                reldy,
+                &mut self.raw,
+            );
         }
     }
 }
@@ -1669,17 +1892,19 @@ impl RenderScene {
         data: &mut MujocoData,
         camera: FreeCamera,
     ) {
-        // SAFETY: zeroed POD is initialized by the following field writes.
-        let mut raw: mjvCamera = unsafe { std::mem::zeroed() };
-        raw.type_ = CAMERA_FREE as c_int;
-        raw.fixedcamid = -1;
-        raw.trackbodyid = -1;
-        raw.lookat = camera.lookat;
-        raw.distance = camera.distance;
-        raw.azimuth = camera.azimuth;
-        raw.elevation = camera.elevation;
-        raw.orthographic = c_int::from(camera.orthographic);
-        self.update(model, data, &mut raw);
+        let mut controller = FreeCameraController::new(model);
+        controller.set(camera);
+        self.update(model, data, &mut controller.raw);
+    }
+
+    /// Update the scene from an interactive free-camera controller.
+    pub fn update_free_camera_controller(
+        &mut self,
+        model: &MujocoModel,
+        data: &mut MujocoData,
+        camera: &mut FreeCameraController,
+    ) {
+        self.update(model, data, &mut camera.raw);
     }
 
     fn update(
@@ -2134,6 +2359,43 @@ pub fn create_glutin_window_surface(
     // live window.
     unsafe { display.create_window_surface(config, &attributes) }
         .map_err(|error| format!("creating window surface: {error}"))
+}
+
+/// Build a glow context from a live glutin display (for egui and GL resets).
+pub fn create_glow_context(display: &GlutinDisplay) -> Arc<glow::Context> {
+    // SAFETY: `display` is a live glutin display; all queried symbol names are
+    // valid OpenGL entry points valid for the current context.
+    let context = unsafe {
+        glow::Context::from_loader_function(|symbol| {
+            let symbol = CString::new(symbol).expect("GL symbol has no NUL");
+            display.get_proc_address(&symbol)
+        })
+    };
+    Arc::new(context)
+}
+
+/// Reset the GL polygon mode before egui paints over the MuJoCo frame.
+///
+/// `mjr_render` can leave wireframe polygon mode enabled.
+pub fn reset_gl_polygon_fill(gl: &glow::Context) {
+    // SAFETY: `gl` is the live OpenGL context used by the viewer window.
+    unsafe {
+        gl.polygon_mode(glow::FRONT_AND_BACK, glow::FILL);
+    }
+}
+
+/// Clear the window and reset the GL state egui may have changed before
+/// MuJoCo renders the next frame.
+pub fn prepare_gl_for_mujoco(gl: &glow::Context) {
+    // SAFETY: `gl` is the live OpenGL context used by the viewer window.
+    unsafe {
+        gl.use_program(None);
+        gl.bind_vertex_array(None);
+        gl.bind_buffer(glow::ARRAY_BUFFER, None);
+        gl.bind_buffer(glow::ELEMENT_ARRAY_BUFFER, None);
+        gl.clear_color(0.06, 0.06, 0.07, 1.0);
+        gl.clear(glow::COLOR_BUFFER_BIT | glow::DEPTH_BUFFER_BIT);
+    }
 }
 
 fn count(value: mjtSize) -> usize {

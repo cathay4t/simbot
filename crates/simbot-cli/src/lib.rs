@@ -88,7 +88,7 @@ fn run_capture(config_dir: &Path, poses: usize, output: &Path) -> ExitCode {
     }
 }
 
-fn run_view(config_dir: &Path, seconds: f64) -> ExitCode {
+fn run_view(config_dir: &Path, seconds: Option<f64>) -> ExitCode {
     match view::run_view(config_dir, seconds) {
         Ok(report) => {
             print!("{}", report.render());

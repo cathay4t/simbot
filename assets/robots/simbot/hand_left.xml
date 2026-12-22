@@ -1,10 +1,19 @@
 <mujoco>
 <body name="left_hand" pos="0 0 0" childclass="robot_hand">
-  <!-- simbot_hand_v1: palm, four three-joint fingers, and an opposable thumb. -->
-  <geom name="left_palm" type="box" pos="0 0 -0.045" size="0.042 0.016 0.042"
+  <!-- simbot_hand_v1: smooth palm shell, four three-joint fingers, and an
+       opposable thumb. -->
+  <geom name="left_palm" type="ellipsoid" pos="0 0 -0.045"
+        size="0.040 0.018 0.040" material="robot_palm"
+        class="robot_palm_geom"/>
+  <geom name="left_palm_knuckles" type="capsule"
+        fromto="-0.023 0 -0.082 0.023 0 -0.082" size="0.013"
         material="robot_palm" class="robot_palm_geom"/>
-  <geom name="left_palm_back" type="box" pos="0 -0.015 -0.045" size="0.034 0.008 0.036"
-        material="robot_shell" class="robot_palm_geom"/>
+  <geom name="left_palm_back" type="ellipsoid" pos="0 -0.014 -0.050"
+        size="0.032 0.008 0.034" material="robot_shell"
+        class="robot_palm_geom"/>
+  <geom name="left_thumb_mount" type="ellipsoid" pos="-0.036 0.017 -0.042"
+        size="0.014 0.015 0.019" material="robot_skin"
+        class="robot_palm_geom"/>
   <body name="left_index_proximal" pos="-0.0290 0 -0.088">
     <joint name="left_index_mcp" class="robot_finger_mcp" axis="1 0 0"
            range="-0.15 1.55"/>

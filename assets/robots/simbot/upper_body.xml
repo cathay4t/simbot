@@ -114,37 +114,71 @@
               specular="0.12" shininess="0.2"/>
     <material name="robot_rubber" rgba="0.07 0.07 0.08 1"
               specular="0.05" shininess="0.1"/>
+    <material name="robot_eye" rgba="0.18 0.62 0.86 1"
+              specular="0.75" shininess="0.85"/>
   </asset>
 
   <worldbody>
     <body name="robot_base" pos="0 -0.430 0" childclass="robot">
-      <!-- Fixed pedestal and torso. No joint: mounted at the table edge. -->
-      <geom name="robot_pedestal" type="box" pos="0 0 -0.360" size="0.140 0.075 0.390"
+      <!-- Fixed pedestal and torso. No joint: mounted at the table edge.
+           Every robot geom is a smooth capsule, ellipsoid, or sphere. -->
+      <geom name="robot_pedestal" type="capsule"
+            fromto="0 0 -0.690 0 0 -0.020" size="0.060"
             material="robot_pedestal_mat" class="robot_torso_geom"/>
-      <geom name="robot_torso" type="box" pos="0 0 0.240" size="0.150 0.070 0.210"
-            material="robot_torso_mat" class="robot_torso_geom"/>
-      <geom name="robot_chest_plate" type="box" pos="0 0.068 0.270" size="0.105 0.010 0.115"
-            material="robot_shell" class="robot_torso_geom"/>
-      <geom name="neck_collar" type="cylinder" fromto="0 0 0.445 0 0 0.468" size="0.038"
-            material="robot_joint" class="robot_torso_geom"/>
+      <geom name="robot_pedestal_base" type="ellipsoid" pos="0 0 -0.712"
+            size="0.105 0.085 0.038" material="robot_pedestal_mat"
+            class="robot_torso_geom"/>
+      <geom name="robot_waist" type="ellipsoid" pos="0 0 0.060"
+            size="0.095 0.060 0.055" material="robot_pedestal_mat"
+            class="robot_torso_geom"/>
+      <geom name="robot_torso" type="ellipsoid" pos="0 0 0.235"
+            size="0.150 0.070 0.190" material="robot_torso_mat"
+            class="robot_torso_geom"/>
+      <geom name="robot_chest" type="ellipsoid" pos="0 0.015 0.335"
+            size="0.125 0.050 0.090" material="robot_torso_mat"
+            class="robot_torso_geom"/>
+      <!-- Smooth visual shells blend the torso into the shoulders and plates. -->
+      <geom name="robot_shoulders" type="ellipsoid" pos="0 0.020 0.380"
+            size="0.200 0.052 0.052" material="robot_torso_mat"
+            contype="0" conaffinity="0" mass="0"/>
+      <geom name="robot_chest_plate" type="ellipsoid" pos="0 0.052 0.310"
+            size="0.090 0.018 0.075" material="robot_shell"
+            class="robot_torso_geom"/>
+      <geom name="robot_back_plate" type="ellipsoid" pos="0 -0.052 0.305"
+            size="0.105 0.018 0.090" material="robot_shell"
+            contype="0" conaffinity="0" mass="0"/>
+      <geom name="neck_collar" type="capsule" fromto="0 0 0.405 0 0 0.465"
+            size="0.034" material="robot_joint" contype="0" conaffinity="0"
+            mass="0"/>
       <body name="neck_pan" pos="0 0 0.492" childclass="robot">
         <joint name="neck_pan" class="robot_neck_joint" axis="0 0 1"
                range="-1.2 1.2"/>
-        <geom name="neck_base" type="cylinder" fromto="0 0 -0.020 0 0 0.035" size="0.030"
-              material="robot_joint" class="robot_arm_geom"/>
+        <geom name="neck_base" type="capsule" fromto="0 0 -0.020 0 0 0.035"
+              size="0.028" material="robot_joint" class="robot_arm_geom"/>
         <body name="neck_tilt" pos="0 0 0.070" childclass="robot">
           <joint name="neck_tilt" class="robot_neck_joint" axis="-1 0 0"
                  range="-0.35 1.35"/>
           <geom name="neck_tilt_geom" type="sphere" size="0.032"
                 material="robot_joint" class="robot_arm_geom"/>
           <body name="head" pos="0 0.020 0.050" childclass="robot">
-            <geom name="head_shell" type="sphere" pos="0 0.015 0.015" size="0.080"
-                  material="robot_head_mat" class="robot_head_geom"/>
-            <geom name="head_visor" type="box" pos="0 0.080 0.015" size="0.055 0.008 0.026"
-                  material="robot_joint" class="robot_head_geom"/>
+            <geom name="head_shell" type="ellipsoid" pos="0 0.012 0.015"
+                  size="0.076 0.078 0.082" material="robot_head_mat"
+                  class="robot_head_geom"/>
+            <geom name="head_visor" type="ellipsoid" pos="0 0.086 0.020"
+                  size="0.060 0.018 0.034"
+                  material="robot_joint" contype="0" conaffinity="0"
+                  mass="0"/>
+            <geom name="eye_left_lens" type="sphere"
+                  pos="-0.0325 0.102 0.020" size="0.009"
+                  material="robot_eye" contype="0" conaffinity="0"
+                  mass="0"/>
+            <geom name="eye_right_lens" type="sphere"
+                  pos="0.0325 0.102 0.020" size="0.009"
+                  material="robot_eye" contype="0" conaffinity="0"
+                  mass="0"/>
             <!-- Exactly two perception cameras, 65 mm baseline, 70 deg horizontal FOV at 4:3. -->
-            <camera name="eye_left" pos="-0.0325 0.100 0.020" xyaxes="1 0 0 0 0 1" fovy="55.5"/>
-            <camera name="eye_right" pos="0.0325 0.100 0.020" xyaxes="1 0 0 0 0 1" fovy="55.5"/>
+            <camera name="eye_left" pos="-0.0325 0.118 0.020" xyaxes="1 0 0 0 0 1" fovy="55.5"/>
+            <camera name="eye_right" pos="0.0325 0.118 0.020" xyaxes="1 0 0 0 0 1" fovy="55.5"/>
           </body>
         </body>
       </body>

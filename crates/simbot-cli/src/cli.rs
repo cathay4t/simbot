@@ -62,9 +62,10 @@ pub enum Commands {
 
     /// Open the optional desktop debug viewer (never used for perception).
     View {
-        /// Wall-clock duration in seconds (default: 30).
-        #[arg(long, default_value_t = 30.0, value_name = "SECONDS")]
-        seconds: f64,
+        /// Optional wall-clock duration in seconds; omit to keep the window
+        /// open until closed.
+        #[arg(long, value_name = "SECONDS")]
+        seconds: Option<f64>,
     },
 
     /// Run the M3 DeepSeek ObserveCube + PlanSolve protocol on fixed views.
