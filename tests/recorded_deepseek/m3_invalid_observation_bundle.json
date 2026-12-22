@@ -1,0 +1,32 @@
+{
+  "schema_version": 1,
+  "model": "deepseek-flash",
+  "recorded_at": "2026-12-22",
+  "description": "Synthetic offline replay fixture with a low-confidence observation; used to verify rejection and no plan call.",
+  "responses": [
+    {
+      "operation": "observe_cube",
+      "status": 200,
+      "body": {
+        "id": "m3-fixture-chat",
+        "object": "chat.completion",
+        "model": "deepseek-flash",
+        "choices": [
+          {
+            "index": 0,
+            "message": {
+              "role": "assistant",
+              "content": "{\"schema_version\":1,\"observation_id\":\"m3-observe-0001\",\"faces\":{\"U\":[[\"white\",\"white\",\"white\"],[\"white\",\"white\",\"white\"],[\"white\",\"white\",\"white\"]],\"D\":[[\"yellow\",\"yellow\",\"yellow\"],[\"yellow\",\"yellow\",\"yellow\"],[\"yellow\",\"yellow\",\"yellow\"]],\"F\":[[\"green\",\"green\",\"green\"],[\"green\",\"green\",\"green\"],[\"orange\",\"orange\",\"orange\"]],\"B\":[[\"blue\",\"blue\",\"blue\"],[\"blue\",\"blue\",\"blue\"],[\"red\",\"red\",\"red\"]],\"R\":[[\"red\",\"red\",\"red\"],[\"red\",\"red\",\"red\"],[\"green\",\"green\",\"green\"]],\"L\":[[\"orange\",\"orange\",\"orange\"],[\"orange\",\"orange\",\"orange\"],[\"blue\",\"blue\",\"blue\"]]},\"orientation\":{\"top\":\"white\",\"front\":\"green\",\"right\":\"red\"},\"confidence\":0.42,\"ambiguous_views\":[],\"needs_more_views\":false,\"requested_views\":[]}"
+            },
+            "finish_reason": "stop"
+          }
+        ],
+        "usage": {
+          "prompt_tokens": 1000,
+          "completion_tokens": 200,
+          "total_tokens": 1200
+        }
+      }
+    }
+  ]
+}

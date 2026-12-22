@@ -16,7 +16,8 @@ use clap::{Parser, Subcommand, ValueEnum};
                   7-DoF arms, two five-finger hands, a 2-DoF neck, and two \
                   stereo eye cameras. Commands cover simulation checks, \
                   offscreen stereo capture, and an optional debug viewer; \
-                  control and manipulation arrive in later milestones."
+                  M3 adds the DeepSeek observation and solve-plan protocol; \
+                  physical control and manipulation arrive in later milestones."
 )]
 pub struct Cli {
     /// Directory containing simbot.toml, control.toml, skills.toml, and
@@ -66,6 +67,25 @@ pub enum Commands {
         seconds: f64,
     },
 
+    /// Run the M3 DeepSeek ObserveCube + PlanSolve protocol on fixed views.
+    Observe {
+        /// Directory for JPEG views, prompts, JSON output, and report.
+        #[arg(long, default_value = "captures/m3", value_name = "DIR")]
+        output: PathBuf,
+        /// Replay recorded DeepSeek responses instead of using the live API.
+        #[arg(long, value_name = "FILE")]
+        replay: Option<PathBuf>,
+        /// Maximum moves requested from PlanSolve (default: config limit).
+        #[arg(long, value_name = "N")]
+        max_moves: Option<usize>,
+        /// Maximum validation-feedback retries per call (default: 2 live, 0 replay).
+        #[arg(long, value_name = "N")]
+        validation_retries: Option<usize>,
+        /// Fixed test-scramble used for the protocol capture.
+        #[arg(long, value_enum, default_value_t = ObserveScramble::Solved)]
+        scramble: ObserveScramble,
+    },
+
     /// Run the simulator and robot control loop (planned after M4/M5).
     Run,
 
@@ -78,6 +98,15 @@ pub enum Commands {
 
     /// Run evaluation over recorded runs (M7).
     Eval,
+}
+
+/// Fixed test-scramble selector for `simbot observe`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum ObserveScramble {
+    /// Leave the cube solved (protocol baseline).
+    Solved,
+    /// Apply a fixed single bottom-layer (D) test turn.
+    DLayer,
 }
 
 /// Targets supported by `simbot probe`.

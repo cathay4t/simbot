@@ -390,7 +390,11 @@ command compiler are pure mapping/validation code.
   environment variables or CLI flags. Fields include base URL, model, timeout,
   retry limits, image count/size, JPEG quality, temperature, output token
   limit, reasoning/thinking controls, confidence threshold, max plan length,
-  replan interval, and solve budgets.
+  replan interval, and solve budgets. M3 reconciles `configs/deepseek.toml` to
+  `deepseek-flash`; live calibration uses `reasoning_effort = "disabled"`
+  (wire `thinking.type = "disabled"`), `max_output_tokens = 4096`,
+  `response_format = "json_object"`, `temperature = 0.1`, and a 0.50
+  confidence threshold.
 
 ### 7.2 Capability gate: does DeepSeek accept images?
 
@@ -414,9 +418,12 @@ Local evidence checked on 2026-12-22 was a warning, not a live verdict:
 response reported `model: deepseek-flash`. The generated test PNG was sent as
 an `image_url` data URL and the response reasoning described the image,
 confirming image content was processed. The M3 vision gate is therefore
-resolved in favor of the direct DeepSeek multimodal path; reconcile the
-configured model name with the listed `deepseek-flash` before M3 live
-evaluation.
+resolved in favor of the direct DeepSeek multimodal path. M3 reconciled the
+configured model name to `deepseek-flash`; a fresh probe with that name
+returned `image_input_supported` (HTTP 200), and the fixed-scene live M3
+evaluation returned schema-valid observations (54/54 facelets and 3/3
+orientation on both the solved baseline and a fixed D-layer test turn) and
+legal plans.
 
 The probe command (`simbot probe deepseek`) runs in M1 and checks:
 
@@ -464,8 +471,16 @@ the stereo pair with multiple gaze poses or cube reorientations:
   table hides its bottom face. Full coverage therefore requires the hands to
   reorient the cube (or a test-only setup in M3).
 - In early M3 protocol tests, the simulator may place the cube in known
-  orientations outside the solve loop to obtain test views. Final solves must
-  use robot hands and head motion to obtain all required views.
+  orientations outside the solve loop to obtain test views. `simbot observe`
+  uses a test-only passive stand and six whole-cube presentations captured by
+  `eye_left`/`eye_right` (a solved baseline or a fixed single-layer D test
+  turn). Final solves must use robot hands and head motion to obtain all
+  required views.
+- Face grids are canonical cube coordinates (U white center, D yellow, F green,
+  B blue, R red, L orange) with canonical row/column order. `orientation`
+  reports the center colors physically on top, front (toward the robot), and
+  right in the first view; orientation validation requires three distinct
+  known colors forming a right-handed cube orientation.
 
 ### 7.4 Request and response protocol
 
@@ -557,18 +572,24 @@ or raw simulator commands.
 
 `PlanValidator` performs deterministic checks only:
 
-- JSON syntax and schema version.
-- Six faces, each a 3x3 grid of known colors or `unknown`.
-- When there are no `unknown` entries, exactly nine of each color and six
-  distinct face centers.
-- Orientation centers agree with the face centers.
-- Move tokens match the Singmaster grammar; length is within the configured
-  bound.
-- Confidence meets the configured threshold and `needs_more_views` is false.
+- JSON syntax, strict schema fields, and schema version.
+- Six faces, each a 3x3 grid of color strings; unknown centers and `unknown`
+  facelets are rejected for planning.
+- Six distinct canonical face centers (U=white, D=yellow, F=green, B=blue,
+  R=red, L=orange), exact nine of each color, and a right-handed orientation
+  triad matching the canonical center colors.
+- `needs_more_views` and non-empty `ambiguous_views` reject the response.
+- Move tokens match `^[UDLRFB](2|')?$`; length is within the configured bound;
+  `observation_id` must match the validated observation.
+- Confidence meets the configured threshold.
 
-Invalid observations or plans are rejected, not repaired. The Task Layer may
-ask DeepSeek again with the validation error, capture additional views, or
-abort safely. It never computes a replacement plan locally.
+Invalid observations or plans are rejected, never repaired or solved locally.
+The M3 client/CLI may retry structural or semantic validation failures by
+sending the previous rejected output and validation error back to DeepSeek
+(bounded retries; default 2 live, 0 replay). Low-confidence, `needs_more_views`,
+and ambiguous-view responses abort instead of being retried to pressure the
+model into inflating confidence. The Task Layer may also capture additional
+views or abort safely.
 
 Closed-loop solve flow in M6:
 
@@ -819,14 +840,23 @@ simbot/
       src/camera.rs          # offscreen left/right eye rendering
       src/viewer.rs          # optional off-loop viewer
     simbot-core/             # pure domain and layer logic, network client
-      src/contracts.rs       # CubeMove, CubeObservation, SolvePlan, commands
-      src/task/              # SolveCubeTask, view capture, replanning
-      src/skill/             # SkillManager, manifest, completion
-      src/control/           # 50 Hz loop logic, IK/impedance, observation
-      src/safety/            # limits, contact/drop/watchdogs
-      src/deepseek/          # HTTP client, prompts, schemas, validation
+      src/config.rs          # typed config loading/validation
+      src/deepseek/
+        protocol.rs          # CubeObservation/SolvePlan contracts + validation
+        encode.rs            # resize/JPEG/SHA-256 image payloads
+        prompt.rs            # ObserveCube/PlanSolve prompts + request payloads
+        client.rs, http.rs   # retrying chat client, metadata, redaction
+        replay.rs            # recorded-response replay transport
+        evaluation.rs        # offline oracle-scoring helper (not in requests)
+      src/contracts.rs       # planned Task/Skill/Control contracts (M4+)
+      src/task/              # SolveCubeTask, view capture, replanning (M6)
+      src/skill/             # SkillManager, manifest, completion (M4/M5)
+      src/control/           # 50 Hz loop logic, IK/impedance, observation (M4)
+      src/safety/            # limits, contact/drop/watchdogs (M4)
       src/cube/              # notation parser and validation only, no solver
     simbot-cli/              # binary `simbot`, composition root, eval harness
+      src/observe.rs         # M3 ObserveCube/PlanSolve protocol command
+      src/protocol_capture.rs # M3 test-only six-view protocol capture
       src/main.rs            # CLI: run, observe, solve, eval, probe, doctor
   docs/
     design.md
@@ -838,7 +868,7 @@ simbot/
     check                    # CI-ready fmt/clippy/test wrapper
   tests/
     fixtures/
-    recorded_deepseek/       # replayable API responses for deterministic tests
+    recorded_deepseek/       # synthetic replay bundles (no live keys/account data)
 ```
 
 ### 9.2 Crate boundaries
@@ -970,7 +1000,7 @@ The full milestone files live under `docs/milestones/`. The index is
 | M0 | Bootstrap and design baseline | Rust workspace builds and tests pass; CLI/doctor works; docs exist; no solver code |
 | M1 | MuJoCo world and physical cube | Motor-free physical cube with realistic mass/friction/detents; physics tests pass; DeepSeek vision probe recorded |
 | M2 | Humanoid upper body: two arms, two hands, two eyes | Stable robot; two hands; exactly two eye cameras; capture 3+ views |
-| M3 | DeepSeek observation and solve-plan protocol | 3+ images -> validated observation + legal move plan; no local CV/solver; capability gate resolved |
+| M3 | DeepSeek observation and solve-plan protocol | 3+ images -> validated observation + legal move plan; no local CV/solver; capability gate resolved (verified 2026-12-22) |
 | M4 | Control, safety, and skill framework | 50 Hz loop, safety, skill manager, command compiler verified |
 | M5 | Two-handed physical face turns and reorientation | All 6 faces turn physically; short fixed sequences; zero cheats |
 | M6 | DeepSeek-driven end-to-end physical solve | At least one full physical solve; every move from DeepSeek |
@@ -981,13 +1011,13 @@ The full milestone files live under `docs/milestones/`. The index is
 
 1. **DeepSeek vision fallback (resolved 2026-12-22).** M1's live probe
    returned `image_input_supported` (HTTP 200) with the configured
-   `deepseek-v4-flash` alias accepted as `deepseek-flash`. Use the direct
-   DeepSeek multimodal path for M3; reconcile the model name against the
-   models list (`deepseek-flash`, `deepseek-v4-pro`) before live evaluation.
-   If a future endpoint rejects images, choose between a split vision provider
-   + DeepSeek planner, a different multimodal provider, or a user-supplied
-   DeepSeek multimodal endpoint. No local CV or deterministic solver will be
-   added.
+   `deepseek-v4-flash` alias accepted as `deepseek-flash`. M3 reconciled
+   `configs/deepseek.toml` to the listed `deepseek-flash` name, verified the
+   probe with that name, and completed live fixed-scene observation/planning
+   runs using the direct DeepSeek multimodal path. If a future endpoint
+   rejects images, choose between a split vision provider + DeepSeek planner,
+   a different multimodal provider, or a user-supplied DeepSeek multimodal
+   endpoint. No local CV or deterministic solver will be added.
 2. **Arm asset (resolved in M2).** No Menagerie checkout was available, so M2
    implemented the self-contained custom 7-DoF arm fallback
    (`assets/robots/simbot/arm_*.xml`); no third-party arm asset was vendored.

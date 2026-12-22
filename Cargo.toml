@@ -20,12 +20,14 @@ clap = { version = "4.6", features = ["derive"] }
 glutin = "0.32"
 glutin-winit = "0.5"
 glutin_egl_sys = "0.7"
+image = { version = "0.25.10", default-features = false, features = ["jpeg"] }
 libloading = "0.8"
 png = "0.18"
 raw-window-handle = "0.6"
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
+sha2 = "0.10"
 tempfile = "3"
 thiserror = "2.0"
 toml = "0.8"

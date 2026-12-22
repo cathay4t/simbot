@@ -1,6 +1,6 @@
 # License and Attribution Plan
 
-Status: M2 record, 2026-12-22
+Status: M3 record, 2026-12-22
 Scope: project code, vendored assets, recorded API data, and external system
 components
 
@@ -46,6 +46,13 @@ Added in M2 (all project-owned, Apache-2.0):
 | Custom 7-DoF arms (`assets/robots/simbot/arm_left.xml`, `arm_right.xml`) | Added in M2 | Project-owned, Apache-2.0 | Root `NOTICE`; chosen as the design's custom fallback because no Menagerie checkout was available locally |
 | `simbot_hand_v1` five-finger hands (`assets/robots/simbot/hand_left.xml`, `hand_right.xml`) | Added in M2 | Project-owned, Apache-2.0 | Root `NOTICE`; 15 DoF each, including 3-joint opposable thumb and fingertip pads |
 
+Added in M3 (project-owned code/data, no new vendored assets):
+
+| Item | Status | Upstream / license | Attribution |
+| --- | --- | --- | --- |
+| `tests/recorded_deepseek/*.json` and `README.md` | Added in M3 | Project-generated synthetic OpenAI-compatible response bundles for offline tests | No third-party content, keys, authorization headers, or live account data; documented in the directory README and root `NOTICE` |
+| Rust crates `image` and `sha2` | Added in M3 | Cargo dependencies governed by their upstream licenses (not vendored) | Runtime/binary distributors should collect dependency notices from Cargo metadata per section 4 |
+
 Not vendored / optional:
 
 | Asset | Status | Upstream / license | Attribution plan |
@@ -89,7 +96,7 @@ for deterministic replay:
   response content for tests;
 - never include live secrets or private account data in logs or fixtures.
 
-## 6. M1 and M2 verification
+## 6. M1, M2, and M3 verification
 
 - `LICENSE` is present at the repository root.
 - `assets/cube/LICENSE` is the verbatim upstream Apache-2.0 license;
@@ -109,6 +116,13 @@ for deterministic replay:
   locally available.
 - M2 capture outputs are generated at runtime (default `captures/`, ignored by
   git) and are not vendored assets. No DeepSeek calls or recorded API responses
-  are introduced by M2.
+  were introduced by M2.
+- M3 adds only project-owned code and synthetic replay fixtures under
+  `tests/recorded_deepseek/`; it also adds the Cargo crates `image` and `sha2`,
+  which remain governed by their respective upstream licenses and are not
+  redistributed as vendored source. No live DeepSeek response bodies, keys,
+  authorization headers, or account identifiers were committed. Live M3
+  evidence in `docs/milestones/M3.md` contains sanitized metrics, hashes, and
+  timing only.
 - The workspace contains no cube solver, local color recognizer, runtime cube
   motor, motorized fixture, or hardware driver code.

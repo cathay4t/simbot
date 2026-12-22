@@ -42,6 +42,7 @@ fn help_lists_all_subcommands() {
         "sim-check",
         "capture",
         "view",
+        "observe",
         "run",
         "solve",
         "eval",
@@ -61,6 +62,7 @@ fn every_subcommand_has_help() {
         "sim-check",
         "capture",
         "view",
+        "observe",
         "run",
         "solve",
         "eval",
@@ -610,4 +612,328 @@ fn probe_deepseek_mock_server_supported_and_rejected() {
     assert!(combined.contains("Outcome: image_input_rejected"));
     assert!(combined.contains("not supported"));
     assert!(!combined.contains(secret));
+}
+
+#[test]
+fn observe_replay_runs_m3_protocol_and_writes_evaluation_report() {
+    let directory = tempfile::tempdir().expect("tempdir");
+    let output_dir = directory.path().join("m3");
+    let replay =
+        workspace_root().join("tests/recorded_deepseek/m3_valid_bundle.json");
+    let output = simbot()
+        .current_dir(workspace_root())
+        .env(
+            "SIMBOT_DEEPSEEK_KEY_FILE",
+            "/tmp/definitely-missing-replay-key",
+        )
+        .args(["observe", "--replay"])
+        .arg(&replay)
+        .args(["--scramble", "d-layer"])
+        .arg("--output")
+        .arg(&output_dir)
+        .output()
+        .expect("run observe replay");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "observe replay failed:\nstdout:\n{stdout}\nstderr:\n{stderr}"
+    );
+    for expected in [
+        "simbot observe (M3 DeepSeek observation and solve-plan protocol)",
+        "Mode: replay",
+        "Protocol setup: 6 fixed test-only cube presentations",
+        "ObserveCube: accepted",
+        "Oracle facelets: 54/54 correct (100.0%)",
+        "Oracle per face: U=9/9 D=9/9 F=9/9 B=9/9 R=9/9 L=9/9",
+        "Oracle orientation: 3/3 correct (100.0%; exact=true)",
+        "PlanSolve: accepted",
+        "[U R' F2]",
+        "Result: PASS",
+    ] {
+        assert!(
+            stdout.contains(expected),
+            "observe output missing `{expected}`:\n{stdout}"
+        );
+    }
+
+    for name in [
+        "manifest.json",
+        "evaluation.json",
+        "observation.json",
+        "plan.json",
+        "observe_prompt.txt",
+        "plan_prompt.txt",
+        "report.txt",
+    ] {
+        assert!(output_dir.join(name).is_file(), "missing artifact {name}");
+    }
+
+    let manifest: serde_json::Value = serde_json::from_str(
+        &fs::read_to_string(output_dir.join("manifest.json"))
+            .expect("read manifest"),
+    )
+    .expect("parse manifest");
+    assert_eq!(manifest["view_count"], 6);
+    let frames = manifest["frames"].as_array().expect("frames");
+    assert_eq!(frames.len(), 6);
+    let mut covered = Vec::new();
+    let mut camera_names = Vec::new();
+    for frame in frames {
+        let file = output_dir.join(frame["file"].as_str().expect("jpeg file"));
+        let bytes = fs::read(&file).expect("read jpeg");
+        assert_eq!(&bytes[..2], &[0xFF, 0xD8]);
+        let decoded = image::load_from_memory(&bytes)
+            .expect("decode jpeg")
+            .to_rgb8();
+        assert_eq!(decoded.dimensions(), (640, 480));
+        assert!(decoded.pixels().any(|pixel| pixel.0 != [0, 0, 0]));
+        assert_eq!(frame["jpeg_sha256"].as_str().expect("sha256").len(), 64);
+        camera_names
+            .push(frame["camera_name"].as_str().expect("camera").to_owned());
+        for face in frame["local_test_only_visible_faces"]
+            .as_array()
+            .expect("visible faces")
+        {
+            covered.push(face.as_str().expect("face").to_owned());
+        }
+    }
+    assert!(camera_names.contains(&"eye_left".to_owned()));
+    assert!(camera_names.contains(&"eye_right".to_owned()));
+    for face in ["U", "D", "F", "B", "R", "L"] {
+        assert!(covered.contains(&face.to_owned()), "missing face {face}");
+    }
+
+    let evaluation: serde_json::Value = serde_json::from_str(
+        &fs::read_to_string(output_dir.join("evaluation.json"))
+            .expect("read evaluation"),
+    )
+    .expect("parse evaluation");
+    assert_eq!(evaluation["observation_score"]["correct_facelets"], 54);
+    assert_eq!(evaluation["observation_score"]["facelet_accuracy"], 1.0);
+    assert_eq!(
+        evaluation["observation_score"]["orientation"]["exact"],
+        true
+    );
+    assert_eq!(
+        evaluation["plan_moves"],
+        serde_json::json!(["U", "R'", "F2"])
+    );
+    assert_eq!(evaluation["oracle"]["orientation"]["top"], "white");
+    assert!(evaluation["observe_call"]["response_sha256"].is_string());
+    assert!(evaluation["plan_call"]["response_sha256"].is_string());
+
+    let observe_prompt =
+        fs::read_to_string(output_dir.join("observe_prompt.txt"))
+            .expect("read observe prompt");
+    for leaked in [
+        "reference_u_f",
+        "yaw_90",
+        "flip_y_d_f",
+        "fixed single-layer test scramble",
+        "[\"orange\",\"orange\",\"orange\"]",
+    ] {
+        assert!(
+            !observe_prompt.contains(leaked),
+            "observe prompt leaked local/oracle data `{leaked}`"
+        );
+    }
+    assert!(observe_prompt.contains("first image"));
+    assert!(observe_prompt.contains("m3_view_01"));
+}
+
+#[test]
+fn observe_replay_rejects_low_confidence_observation_without_planning() {
+    let directory = tempfile::tempdir().expect("tempdir");
+    let output_dir = directory.path().join("m3-invalid-observation");
+    let replay = workspace_root()
+        .join("tests/recorded_deepseek/m3_invalid_observation_bundle.json");
+    let output = simbot()
+        .current_dir(workspace_root())
+        .args(["observe", "--replay"])
+        .arg(&replay)
+        .args(["--scramble", "d-layer"])
+        .arg("--output")
+        .arg(&output_dir)
+        .output()
+        .expect("run observe invalid observation");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert_eq!(output.status.code(), Some(1), "stdout:\n{stdout}");
+    assert!(stdout.contains("ObserveCube: rejected"));
+    assert!(stdout.contains("PlanSolve: not run"));
+    assert!(stdout.contains("Result: FAIL"));
+    assert!(!output_dir.join("observation.json").exists());
+    assert!(!output_dir.join("plan.json").exists());
+    let evaluation: serde_json::Value = serde_json::from_str(
+        &fs::read_to_string(output_dir.join("evaluation.json"))
+            .expect("read failure evaluation"),
+    )
+    .expect("parse failure evaluation");
+    assert_eq!(evaluation["result"], "FAIL");
+}
+
+#[test]
+fn observe_replay_rejects_illegal_plan_move() {
+    let directory = tempfile::tempdir().expect("tempdir");
+    let output_dir = directory.path().join("m3-invalid-plan");
+    let replay = workspace_root()
+        .join("tests/recorded_deepseek/m3_invalid_plan_bundle.json");
+    let output = simbot()
+        .current_dir(workspace_root())
+        .args(["observe", "--replay"])
+        .arg(&replay)
+        .args(["--scramble", "d-layer"])
+        .arg("--output")
+        .arg(&output_dir)
+        .output()
+        .expect("run observe invalid plan");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert_eq!(output.status.code(), Some(1), "stdout:\n{stdout}");
+    assert!(stdout.contains("ObserveCube: accepted"));
+    assert!(stdout.contains("PlanSolve: rejected"));
+    assert!(stdout.contains("X2"));
+    assert!(stdout.contains("Result: FAIL"));
+    assert!(output_dir.join("observation.json").is_file());
+    assert!(!output_dir.join("plan.json").exists());
+    let evaluation: serde_json::Value = serde_json::from_str(
+        &fs::read_to_string(output_dir.join("evaluation.json"))
+            .expect("read failure evaluation"),
+    )
+    .expect("parse failure evaluation");
+    assert_eq!(evaluation["result"], "FAIL");
+    assert_eq!(evaluation["observation_score"]["correct_facelets"], 54);
+}
+
+#[test]
+fn observe_rejects_zero_max_moves_before_capture() {
+    let directory = tempfile::tempdir().expect("tempdir");
+    let output_dir = directory.path().join("m3-zero-budget");
+    let replay =
+        workspace_root().join("tests/recorded_deepseek/m3_valid_bundle.json");
+    let output = simbot()
+        .current_dir(workspace_root())
+        .args(["observe", "--replay"])
+        .arg(&replay)
+        .args(["--scramble", "d-layer"])
+        .arg("--output")
+        .arg(&output_dir)
+        .args(["--max-moves", "0"])
+        .output()
+        .expect("run observe zero budget");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(1));
+    assert!(stderr.contains("greater than zero"), "{stderr}");
+    assert!(!output_dir.exists());
+}
+
+#[test]
+fn observe_live_missing_key_fails_before_capture() {
+    let directory = tempfile::tempdir().expect("tempdir");
+    let output_dir = directory.path().join("m3-missing-key");
+    let missing = "/tmp/definitely-missing-simbot-observe-key";
+    let output = simbot()
+        .current_dir(workspace_root())
+        .env("SIMBOT_DEEPSEEK_KEY_FILE", missing)
+        .arg("observe")
+        .arg("--output")
+        .arg(&output_dir)
+        .output()
+        .expect("run observe missing key");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let combined = format!("{stdout}{stderr}");
+    assert_eq!(output.status.code(), Some(1), "output:\n{combined}");
+    assert!(combined.contains("DeepSeek key unavailable"));
+    assert!(combined.contains(missing));
+    assert!(
+        !output_dir.exists(),
+        "output dir created despite missing key"
+    );
+}
+
+#[test]
+fn observe_replay_retries_validation_failures_with_feedback() {
+    let directory = tempfile::tempdir().expect("tempdir");
+    let output_dir = directory.path().join("m3-retry");
+    let replay = workspace_root()
+        .join("tests/recorded_deepseek/m3_validation_retry_bundle.json");
+    let output = simbot()
+        .current_dir(workspace_root())
+        .args(["observe", "--replay"])
+        .arg(&replay)
+        .args(["--scramble", "d-layer"])
+        .arg("--output")
+        .arg(&output_dir)
+        .args(["--validation-retries", "1"])
+        .output()
+        .expect("run observe with validation retries");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "observe retry failed:\nstdout:\n{stdout}\nstderr:\n{stderr}"
+    );
+    for expected in [
+        "ObserveCube: accepted after 2 validation attempt(s)",
+        "rejected observation attempt 1:",
+        "PlanSolve: accepted after 2 validation attempt(s)",
+        "rejected plan attempt 1:",
+        "Result: PASS",
+    ] {
+        assert!(stdout.contains(expected), "missing `{expected}`:\n{stdout}");
+    }
+    let retry_observe_prompt =
+        fs::read_to_string(output_dir.join("observe_prompt_retry_1.txt"))
+            .expect("observe retry prompt");
+    assert!(
+        retry_observe_prompt
+            .contains("Correction required after a rejected response")
+    );
+    assert!(retry_observe_prompt.contains("flat 9-element array"));
+    let retry_plan_prompt =
+        fs::read_to_string(output_dir.join("plan_prompt_retry_1.txt"))
+            .expect("plan retry prompt");
+    assert!(
+        retry_plan_prompt
+            .contains("Correction required after a rejected response")
+    );
+    assert!(retry_plan_prompt.contains("X2"));
+    assert!(
+        output_dir
+            .join("rejected_observation_attempt_1.txt")
+            .is_file()
+    );
+    assert!(output_dir.join("rejected_plan_attempt_1.txt").is_file());
+    let evaluation: serde_json::Value = serde_json::from_str(
+        &fs::read_to_string(output_dir.join("evaluation.json"))
+            .expect("read evaluation"),
+    )
+    .expect("parse evaluation");
+    assert_eq!(evaluation["result"], "PASS");
+    assert_eq!(
+        evaluation["observe_calls"].as_array().expect("calls").len(),
+        2
+    );
+    assert_eq!(evaluation["plan_calls"].as_array().expect("calls").len(), 2);
+    assert_eq!(
+        evaluation["observe_rejections"]
+            .as_array()
+            .expect("rejections")
+            .len(),
+        1
+    );
+    assert_eq!(
+        evaluation["plan_rejections"]
+            .as_array()
+            .expect("rejections")
+            .len(),
+        1
+    );
+    assert_eq!(evaluation["observation_score"]["correct_facelets"], 54);
+    assert_eq!(
+        evaluation["observation_score"]["orientation"]["exact"],
+        true
+    );
 }

@@ -25,8 +25,9 @@ png.workspace = true
 serde_json.workspace = true
 simbot-core = { path = "../simbot-core" }
 simbot-sim = { path = "../simbot-sim" }
+tempfile.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
 
 [dev-dependencies]
-tempfile.workspace = true
+image.workspace = true

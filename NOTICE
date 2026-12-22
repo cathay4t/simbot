@@ -43,6 +43,14 @@ Project-owned scene assets
   scene that includes the passive table/cube scene and the robot, preserves the
   cube model, and defines the home keyframe and structural collision filters.
 
+Project-owned M3 protocol fixtures (Apache-2.0)
+------------------------------------------------
+- tests/recorded_deepseek/*.json and README.md: synthetic, project-generated
+  OpenAI-compatible response bundles used only for offline replay/validation
+  tests. They contain no API keys, authorization headers, live responses, or
+  private account data. Live M3 evidence recorded in docs/milestones/M3.md is
+  limited to sanitized metrics, hashes, and timings.
+
 Project-owned robot assets (M2, Apache-2.0)
 -------------------------------------------
 - assets/robots/simbot/upper_body.xml: fixed pedestal and torso, 2-DoF neck,

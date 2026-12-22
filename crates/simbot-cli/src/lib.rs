@@ -4,7 +4,9 @@ pub mod capture;
 pub mod cli;
 pub mod doctor;
 pub mod logging;
+pub mod observe;
 pub mod probes;
+pub mod protocol_capture;
 pub mod sim_check;
 pub mod view;
 
@@ -31,6 +33,20 @@ pub fn run(cli: Cli) -> ExitCode {
             run_capture(&cli.config_dir, poses, &output)
         }
         Commands::View { seconds } => run_view(&cli.config_dir, seconds),
+        Commands::Observe {
+            output,
+            replay,
+            max_moves,
+            validation_retries,
+            scramble,
+        } => run_observe_command(
+            &cli.config_dir,
+            &output,
+            replay.as_deref(),
+            max_moves,
+            validation_retries,
+            scramble,
+        ),
         Commands::Run => {
             logging::init_logging(None);
             eprintln!(
@@ -182,6 +198,45 @@ fn run_probe_deepseek(config_dir: &Path) -> ExitCode {
     let redactor = Redactor::from_secret(key.expose_secret());
     print!("{}", redactor.redact_str(&summary));
     ExitCode::from(report.outcome.exit_code())
+}
+
+fn run_observe_command(
+    config_dir: &Path,
+    output: &Path,
+    replay: Option<&Path>,
+    max_moves: Option<usize>,
+    validation_retries: Option<usize>,
+    scramble: cli::ObserveScramble,
+) -> ExitCode {
+    let scramble = match scramble {
+        cli::ObserveScramble::Solved => {
+            protocol_capture::ProtocolScramble::Solved
+        }
+        cli::ObserveScramble::DLayer => {
+            protocol_capture::ProtocolScramble::DLayer
+        }
+    };
+    match observe::run_observe(
+        config_dir,
+        output,
+        replay,
+        max_moves,
+        validation_retries,
+        scramble,
+    ) {
+        Ok(report) => {
+            print!("{}", report.render());
+            if report.passed {
+                ExitCode::from(EXIT_OK)
+            } else {
+                ExitCode::from(EXIT_FAILURE)
+            }
+        }
+        Err(error) => {
+            eprintln!("simbot observe failed: {error}");
+            ExitCode::from(EXIT_FAILURE)
+        }
+    }
 }
 
 fn run_doctor(config_dir: &Path) -> ExitCode {

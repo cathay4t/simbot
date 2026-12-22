@@ -1,10 +1,10 @@
-# simbot DeepSeek API and solve-budget configuration skeleton.
+# simbot DeepSeek API and solve-budget configuration (M3).
 # Never put the API key in this file. Load it from
 # ~/.config/simbot_deepseek_key or SIMBOT_DEEPSEEK_KEY_FILE.
 
 [api]
 base_url = "https://api.deepseek.com"
-model = "deepseek-v4-flash"
+model = "deepseek-flash"
 connect_timeout_s = 10.0
 request_timeout_s = 120.0
 max_retries = 2
@@ -19,12 +19,18 @@ jpeg_quality = 85
 
 [inference]
 temperature = 0.1
-max_output_tokens = 2048
+# M3 live calibration: thinking modes (high and low) exhausted the output
+# budget before any JSON content (finish_reason=length). Keep thinking disabled
+# for the JSON protocol; the 4096-token budget comfortably covers both calls.
+max_output_tokens = 4096
 response_format = "json_object"
-reasoning_effort = "high"
+reasoning_effort = "disabled"
 
 [validation]
-min_confidence = 0.75
+# M3 live calibration: the fixed protocol observation scored 0.98 while a
+# legal plan on the D-layer test scramble scored 0.55; a low-confidence 0.35
+# plan was rejected. M6 verifies physical progress, not just plan confidence.
+min_confidence = 0.50
 max_moves_per_plan = 20
 
 [budgets]

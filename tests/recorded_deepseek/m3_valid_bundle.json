@@ -1,0 +1,56 @@
+{
+  "schema_version": 1,
+  "model": "deepseek-flash",
+  "recorded_at": "2026-12-22",
+  "description": "Synthetic offline replay fixture for the fixed M3 protocol scenes (one-layer D test scramble). Project-generated test data, not a live API trace and not a solver.",
+  "responses": [
+    {
+      "operation": "observe_cube",
+      "status": 200,
+      "body": {
+        "id": "m3-fixture-chat",
+        "object": "chat.completion",
+        "model": "deepseek-flash",
+        "choices": [
+          {
+            "index": 0,
+            "message": {
+              "role": "assistant",
+              "content": "{\"schema_version\":1,\"observation_id\":\"m3-observe-0001\",\"faces\":{\"U\":[[\"white\",\"white\",\"white\"],[\"white\",\"white\",\"white\"],[\"white\",\"white\",\"white\"]],\"D\":[[\"yellow\",\"yellow\",\"yellow\"],[\"yellow\",\"yellow\",\"yellow\"],[\"yellow\",\"yellow\",\"yellow\"]],\"F\":[[\"green\",\"green\",\"green\"],[\"green\",\"green\",\"green\"],[\"orange\",\"orange\",\"orange\"]],\"B\":[[\"blue\",\"blue\",\"blue\"],[\"blue\",\"blue\",\"blue\"],[\"red\",\"red\",\"red\"]],\"R\":[[\"red\",\"red\",\"red\"],[\"red\",\"red\",\"red\"],[\"green\",\"green\",\"green\"]],\"L\":[[\"orange\",\"orange\",\"orange\"],[\"orange\",\"orange\",\"orange\"],[\"blue\",\"blue\",\"blue\"]]},\"orientation\":{\"top\":\"white\",\"front\":\"green\",\"right\":\"red\"},\"confidence\":0.95,\"ambiguous_views\":[],\"needs_more_views\":false,\"requested_views\":[]}"
+            },
+            "finish_reason": "stop"
+          }
+        ],
+        "usage": {
+          "prompt_tokens": 1180,
+          "completion_tokens": 310,
+          "total_tokens": 1490
+        }
+      }
+    },
+    {
+      "operation": "plan_solve",
+      "status": 200,
+      "body": {
+        "id": "m3-fixture-chat",
+        "object": "chat.completion",
+        "model": "deepseek-flash",
+        "choices": [
+          {
+            "index": 0,
+            "message": {
+              "role": "assistant",
+              "content": "{\"schema_version\":1,\"observation_id\":\"m3-observe-0001\",\"moves\":[\"U\",\"R'\",\"F2\"],\"confidence\":0.88,\"needs_more_views\":false,\"notes\":\"Synthetic legal protocol fixture, not a verified solution.\"}"
+            },
+            "finish_reason": "stop"
+          }
+        ],
+        "usage": {
+          "prompt_tokens": 420,
+          "completion_tokens": 95,
+          "total_tokens": 515
+        }
+      }
+    }
+  ]
+}

@@ -7,133 +7,135 @@ the only source of vision observations and solve moves; this repository must
 never contain a local deterministic cube solver or local color-recognition
 fallback.
 
-Current milestone: **M2 - Humanoid upper body: two arms, two hands, two eyes**
+Current milestone: **M3 - DeepSeek observation and solve-plan protocol**
 (implemented and verified 2026-12-22; M0 design-baseline acceptance remains
-tracked separately in [docs/milestones/M0.md](docs/milestones/M0.md)). M2
-provides the self-contained simbot robot above a passive table with the
-motor-free calibrated cube, a stable 60-second home pose, model-derived arm IK
-reachability checks, offscreen stereo eye capture, and an optional debug
-viewer. It does **not** include DeepSeek observation/planning, control-layer
-safety, grasping, or cube manipulation yet; those arrive in M3-M6. See
-[docs/milestones/M2.md](docs/milestones/M2.md) and
+tracked separately in [docs/milestones/M0.md](docs/milestones/M0.md)). M3 adds
+a strict DeepSeek observation/planning protocol, JPEG image payloads, a
+retrying and redacting DeepSeek client, recorded-response replay, offline
+oracle-based evaluation, and `simbot observe`. It does **not** include robot
+control, safety, grasping, or physical cube manipulation yet; those arrive in
+M4-M6. See [docs/milestones/M3.md](docs/milestones/M3.md) and
 [docs/design.md](docs/design.md).
 
-## M2 highlights
+## M3 highlights
 
-- `assets/robots/simbot/` contains the self-contained, project-owned
-  (Apache-2.0) robot:
-  - `scene.xml`: runtime scene including the M1 passive table/cube scene and
-    the robot, with a `home` keyframe and explicit structural collision
-    filters;
-  - `upper_body.xml`: fixed pedestal/torso at the table edge, 2-DoF neck and
-    head, exactly two RGB cameras (`eye_left`, `eye_right`), materials,
-    defaults, and 46 position actuators;
-  - `arm_left.xml` / `arm_right.xml`: symmetric custom 7-DoF arms (3-DoF
-    shoulder, elbow, forearm roll, 2-DoF wrist). This is the design's custom
-    fallback because no MuJoCo Menagerie checkout is present locally;
-  - `hand_left.xml` / `hand_right.xml`: custom `simbot_hand_v1` five-finger
-    hands with 15 DoF each (four 3-joint fingers plus a 3-joint opposable
-    thumb), capsule collisions, and high-friction fingertip pads.
-- Robot contract verified by tests and `sim-check`:
-  - 2 x 7-DoF arms, 2 x 15-DoF hands with 5 digits each, 2-DoF neck, and
-    exactly 2 cameras on `head`: 65.000 mm baseline, 640x480 output, `fovy`
-    55.5 degrees, 70.10 degrees horizontal FOV;
-  - passive table/floor with zero joints and zero actuators; cube retains zero
-    actuators, its free joint, 12 official body-pair excludes, and 1,054
-    contact pairs;
-  - fixed torso/pedestal, collision bits separating robot/cube/environment,
-    and structural excludes only for directly connected arm-link joint
-    housings; non-adjacent self-collision, arm/torso, arm/arm, and hand/cube
-    contacts remain active;
-  - home keyframe places the cube on the mat 0.31 m in front of the torso with
-    the neck looking at it, both palms at `(±0.23, -0.12, 0.22) m`, and the
-    head and hands clear of each other and the torso.
-- `simbot-sim`:
-  - sole `unsafe` FFI boundary in `src/ffi.rs`, now including owned render
-    snapshots (`MujocoSnapshot`), MuJoCo `mjv_*`/`mjr_*` wrappers, and a
-    surfaceless Mesa EGL context for headless offscreen rendering;
-  - `camera.rs`: 640x480 RGB8 offscreen renderer from copied `mjData`
-    snapshots, `CameraWorker` background thread, stereo frames, projection
-    helpers, and test-only geom-group visibility checks;
-  - `ik.rs`: model-derived arm forward kinematics, damped-least-squares IK with
-    joint limits and elbow-out multi-start torso avoidance, and 8 verified
-    cube-workspace targets (4 per hand);
-  - `viewer.rs`: optional winit/glutin desktop viewer with a non-blocking
-    latest-wins `SnapshotSlot`; it reads copied snapshots only and is never part
-    of perception.
-- `simbot-cli`:
-  - `simbot sim-check` audits the M2 robot/cube/table contract, reports robot
-    topology and IK reachability, and runs the 60-second 500 Hz home-pose
-    stability check with 50 Hz hold controls (the M1 cube-only scene remains
-    supported through `--config-dir`);
-  - `simbot capture --poses 3` settles the neck at 3+ head poses, renders
-    `eye_left` and `eye_right` from copied snapshots, and writes PNG frames
-    with per-view JSON sidecars and a `manifest.json` containing camera id,
-    measured head pose, and simulation time;
-  - `simbot view` opens the optional debug viewer; on a headless host with no
-    X11/Wayland compositor it fails cleanly with exit 1.
+- `simbot-core::deepseek` now provides:
+  - strict `CubeObservation` and `SolvePlan` contracts with `deny_unknown_fields`,
+    3x3 canonical face grids (U=white, D=yellow, F=green, B=blue, R=red,
+    L=orange), canonical color names, orientation centers (`top`, `front`,
+    `right`), confidence/ambiguity/view fields, and Singmaster moves matching
+    `^[UDLRFB](2|')?$`;
+  - deterministic validation for JSON syntax, schema version, grid shape,
+    distinct canonical centers, right-handed orientation agreement, exact
+    color counts, `unknown` handling, `needs_more_views`/`ambiguous_views`,
+    confidence thresholds, plan length, and observation-id binding;
+  - uniform image downscaling, quality-controlled JPEG encoding, and image
+    SHA-256 metadata;
+  - prompt templates for `ObserveCube` and `PlanSolve` that include camera/head
+    metadata only, never oracle facelets, simulator colors, or ground-truth
+    cube orientation;
+  - an OpenAI-compatible chat-completions client with bounded network/429/5xx
+    retries, exponential backoff, `Retry-After` handling, 4xx rejection,
+    redacted errors/logs, request/response hashes, latency, token usage, and
+    finish-reason metadata;
+  - recorded-response replay bundles and an offline-only oracle comparison
+    helper reporting facelet and orientation accuracy separately.
+- `simbot-cli observe`:
+  - captures six settled 640x480 eye views covering all six canonical faces
+    from a test-only passive stand using both `eye_left` and `eye_right`;
+  - runs `ObserveCube` then `PlanSolve` (live or `--replay`), validates both
+    strictly, scores the observation against the simulator oracle locally, and
+    writes JPEG views, manifest, prompts, observation/plan JSON, evaluation,
+    and report artifacts to `--output`;
+  - supports `--scramble solved` (default protocol baseline) and
+    `--scramble d-layer` (fixed single-layer D test turn, test fixture only);
+  - supports bounded validation-feedback retries (`--validation-retries`,
+    default 2 live / 0 replay). Structural/schema errors are retried with the
+    previous rejected output and validation error; low-confidence and
+    `needs_more_views` results abort instead of pressuring the model to inflate
+    confidence. Validation never repairs or solves locally.
+- `configs/deepseek.toml` is reconciled to the listed `deepseek-flash` model.
+  M3 live calibration uses `reasoning_effort = "disabled"` (sent as
+  `thinking.type = "disabled"`), `max_output_tokens = 4096`,
+  `response_format = "json_object"`, `temperature = 0.1`,
+  `min_confidence = 0.50`, and `max_moves_per_plan = 20`.
+- No local color recognition, deterministic cube solver, joint-angle/torque
+  planner output, or silent fallback exists. `simbot-core` has no MuJoCo
+  dependency; the oracle is only used by the CLI evaluation step after
+  responses arrive and is never present in a request.
 
-### M2 verified results (2026-12-22)
+### M3 verified results (2026-12-22)
 
-- `simbot sim-check` (default 60 s, 500 Hz) exited 0 with `Result: PASS`:
-  - model: 80 bodies, 73 joints, 46 robot actuators (cube 0, table/floor 0),
-    1,054 cube contact pairs, 12 cube excludes (23 total scene excludes);
-  - robot: 2 arms (7/7 DoF), 2 hands (15/15 DoF, 5/5 digits), 2-DoF neck,
-    cameras `eye_left`/`eye_right` on `head` with 65.000 mm baseline and
-    70.10 degree horizontal FOV;
-  - IK reachability: 8 cube-workspace poses reached by both hands within joint
-    limits and collision clearances;
-  - 60 s run: 30,000 steps, 3,000 control ticks at 50 Hz, all values finite,
-    max robot joint drift 0.4314 deg (limit 1.0 deg), max joint speed
-    0.074 rad/s, zero robot contacts, max penetration 0.075813 mm (limit
-    0.5 mm), max contact force 0.505 N, cube position drift 0.040417 mm,
-    cube orientation drift 0.0592 deg, max cubelet rotation 0.0074 deg,
-    max center hinge angle 0.0007 deg.
-- `simbot capture --poses 3` exited 0 with `Result: PASS` and wrote 6 frames
-  (3 poses x 2 eyes), 6 sidecars, and `manifest.json`:
-  - center: pan 0.0000 rad, tilt 1.1642 rad, sim time 0.1000 s; mean luma
-    177.8 / 177.2, luma variance 3939.2 / 4004.0;
-  - left: pan 0.3177 rad, tilt 1.1470 rad, sim time 0.6000 s; mean luma
-    172.1 / 171.8, luma variance 3736.5 / 3646.8;
-  - right: pan -0.3175 rad, tilt 1.1468 rad, sim time 1.1600 s; mean luma
-    171.5 / 171.7, luma variance 3668.0 / 3740.6;
-  - test-only visibility check (hiding the cube geom group and comparing
-    rendered pixels) confirmed all 8 projected cube corners are in frame in all
-    6 images, with 3,896-4,614 changed cube pixels per frame.
-- `simbot view --seconds 2` verified under a temporary Xvfb virtual display:
-  exited 0 with 129 published frames, 0 dropped frames, and 0 missed 50 Hz
-  deadlines. The same command without a reachable X11/Wayland compositor exits
-  1 with a clear `debug viewer unavailable` message; see
+- Model gate reconciliation: `simbot probe deepseek` with
+  `configs/deepseek.toml` (`deepseek-flash`) returned
+  `image_input_supported` (HTTP 200); the models endpoint listed the configured
+  model.
+- Live `simbot observe --scramble solved` (6 views, test-only protocol scenes):
+  - `ObserveCube`: schema-valid, 54/54 facelets (100.0%), orientation 3/3
+    exact (100.0%), confidence 0.99, 1 validation attempt, 2647 ms, 2641 tokens;
+  - `PlanSolve`: schema-valid, empty moves for the solved cube, confidence
+    1.00, 1 attempt, 928 ms, 1027 tokens;
+  - `Result: PASS`.
+- Live `simbot observe --scramble d-layer` (6 views, fixed single-layer D test
+  turn):
+  - `ObserveCube`: schema-valid, 54/54 facelets (100.0%), orientation 3/3
+    exact (100.0%), confidence 0.98, 1 attempt, 2489 ms, 2641 tokens;
+  - `PlanSolve`: schema-valid and legal, `F B R L` within budget, confidence
+    0.55 (accepted under the calibrated 0.50 threshold), 1 attempt, 1180 ms,
+    1066 tokens;
+  - `Result: PASS`.
+  - Honest limitation: the D-layer plan is legal and in-budget but is **not
+    claimed to solve** the cube; the model itself noted it was not guaranteed.
+    M3 only validates protocol structure and measures observation accuracy; M6
+    must verify physical progress and replan from fresh observations.
+- Calibration evidence: high-effort thinking with the original 2048-token
+  budget and low-effort thinking with 4096 tokens returned
+  `finish_reason=length` with no JSON content; disabling thinking produced
+  complete JSON. The 0.75 skeleton confidence threshold rejected a legal 0.55
+  plan; M3 calibrated it to 0.50 while 0.35/0.42 outputs remain rejected.
+- Offline `CARGO_NET_OFFLINE=true scripts/check` passed on stable 1.100.1 and
+  nightly 1.103.0 (formatting, clippy `-D warnings`, 130 passed / 0 failed /
+  2 ignored tests). The two loopback-socket tests passed when run with loopback
+  permission:
+  - `cargo test -p simbot-core --test m3_mock_server -- --ignored` (real
+    local HTTP server, 503 retry, image payload, auth handling, plan round
+    trip);
+  - `cargo test -p simbot-cli --test cli probe_deepseek_mock_server_supported_and_rejected -- --ignored`.
+- Replay and CLI integration tests cover valid observation/plan, low-confidence
+  observation rejection, illegal-move rejection, validation-feedback retries,
+  key-redaction fail-fast behavior, artifact writing, and oracle scoring.
+
+### Existing M1/M2 baseline
+
+- M1 vendored the motor-free, calibrated 57 mm / 97.1 g official MuJoCo cube
+  with free joint, detents, seam friction, passive table/mat, 500 Hz stepping,
+  deterministic seeding, no-cheat audits, and an isolated facelet oracle.
+  `simbot sim-check` runs the 60-second stability check; `simbot probe deepseek`
+  records the DeepSeek capability probe.
+- M2 added the self-contained humanoid upper body under
+  `assets/robots/simbot/`: fixed torso/pedestal, two custom 7-DoF arms, two
+  custom 15-DoF five-finger hands (`simbot_hand_v1`), 2-DoF neck/head, exactly
+  two 65 mm-baseline eye cameras (`eye_left`, `eye_right`), 46 bounded position
+  actuators, model-derived arm IK reachability, offscreen stereo capture via
+  `simbot capture`, and an optional debug viewer via `simbot view`. See
+  [docs/milestones/M1.md](docs/milestones/M1.md) and
   [docs/milestones/M2.md](docs/milestones/M2.md).
-- `CARGO_NET_OFFLINE=true scripts/check` passed (79 tests passed, 0 failed,
-  1 ignored loopback mock-server test) on both the default nightly 1.103.0 and
-  stable 1.100.1. The ignored test still requires loopback socket permission
-  in this sandbox.
-
-### DeepSeek vision probe result (M1, carried forward to M3)
-
-`simbot probe deepseek` returned `image_input_supported` (HTTP 200, exit 0)
-against `https://api.deepseek.com`. The models endpoint listed
-`deepseek-flash` and `deepseek-v4-pro`; the configured `deepseek-v4-flash` was
-accepted and reported as `deepseek-flash`. No key or account data is recorded
-in the repository. Reconcile the configured model name with the listed
-`deepseek-flash` before M3 live evaluation; see
-[docs/milestones/M1.md](docs/milestones/M1.md).
 
 ## Requirements
 
 - Rust 1.100 or newer with edition 2024 (`Cargo.toml` sets
   `rust-version = "1.100"`).
 - MuJoCo 4.x development files discoverable through `pkg-config`
-  (`mujoco.pc`, `mujoco/mujoco.h`, and `libmujoco`). M2 verification used
-  MuJoCo 4.1.0.
+  (`mujoco.pc`, `mujoco/mujoco.h`, and `libmujoco`). Verification used MuJoCo
+  4.1.0.
 - `clang` and `libclang` for bindgen.
 - EGL 1.5 with surfaceless-context support (Mesa llvmpipe is sufficient) for
-  headless offscreen stereo rendering. A desktop X11/Wayland compositor and
-  libGL are needed only for the optional `simbot view` debug viewer.
+  headless offscreen eye rendering. A desktop X11/Wayland compositor and libGL
+  are needed only for `simbot view` or MuJoCo's `simulate` viewer.
 - A DeepSeek API key at `~/.config/simbot_deepseek_key` or at the path in
-  `SIMBOT_DEEPSEEK_KEY_FILE` for live probing/M3. Recommended permissions are
-  `0600`; the loader warns (without failing) when permissions are wider.
+  `SIMBOT_DEEPSEEK_KEY_FILE` for live probing/`observe`. Recommended permissions
+  are `0600`; the loader warns (without failing) when permissions are wider.
+  No key is committed or logged.
 
 ## Workspace layout
 
@@ -143,7 +145,7 @@ configs/
   simbot.toml               runtime scene (M2 robot scene), seed, rates, viewer
   control.toml              control and safety skeleton (calibrated in M4/M5)
   skills.toml               skill manifest skeleton
-  deepseek.toml             DeepSeek API and budget configuration (no key)
+  deepseek.toml             DeepSeek API, validation, and budget configuration
 assets/
   cube/
     cube_physical.xml       motor-free physical cube with free joint
@@ -158,9 +160,13 @@ assets/
 crates/
   simbot-sim/               MuJoCo FFI, world/stepping, state, audit, oracle,
                             model-derived IK, offscreen cameras, debug viewer
-  simbot-core/              config, key loader, redaction, DeepSeek probe
+  simbot-core/              config, redaction, DeepSeek key/probe/client,
+                            protocol types/validation, prompts, JPEG encoding,
+                            replay, offline oracle scoring
   simbot-cli/               `simbot` binary, doctor, sim-check, capture, view,
-                            probe, logging
+                            observe (M3 protocol capture/evaluation), probe
+tests/
+  recorded_deepseek/        synthetic replay bundles; no live keys/account data
 docs/
   design.md                 overall design baseline
   licensing.md              license and attribution record
@@ -186,85 +192,92 @@ CARGO_NET_OFFLINE=true scripts/check
 ```
 
 `cargo test` uses no external network and requires no live DeepSeek key. The
-M2 suite covers robot topology and no-cheat audits, negative controls for
-environment joints/actuators, 60-second home stability at 500 Hz, home
-clearances, IK workspace reachability, three-pose stereo rendering with
-test-only cube visibility checks, copied-snapshot/off-thread camera isolation,
-and non-blocking viewer snapshot publication. M1 cube physics, calibration,
-contact-turn, and oracle tests remain unchanged. One CLI mock-server test is
-marked `#[ignore = "requires loopback socket permission"]`; it fails to bind a
-loopback socket in this sandbox but can be run where loopback is allowed.
+suite covers M1 cube physics/calibration/contact turn/oracle isolation, M2
+robot topology/home stability/IK/stereo rendering/view isolation, and M3
+protocol parsing/validation, JPEG encoding, prompt payloads, retries/backoff,
+key redaction, replay, oracle scoring, retry feedback, and the `observe` CLI.
+Two loopback mock-server tests are marked
+`#[ignore = "requires loopback socket permission"]` because this sandbox denies
+loopback socket binding; both pass where loopback is allowed.
 
 ## CLI
 
 ```sh
 cargo run -p simbot-cli -- --help
 cargo run -p simbot-cli -- doctor
+cargo run -p simbot-cli -- probe deepseek
 cargo run -p simbot-cli -- sim-check
 cargo run -p simbot-cli -- capture --poses 3 --output captures
+cargo run -p simbot-cli -- observe --output captures/m3
+cargo run -p simbot-cli -- observe --scramble d-layer --output captures/m3-d
+cargo run -p simbot-cli -- observe --replay tests/recorded_deepseek/m3_valid_bundle.json --scramble d-layer --output captures/m3-replay
 cargo run -p simbot-cli -- view --seconds 30
-cargo run -p simbot-cli -- probe deepseek
 ```
 
-### `sim-check` (M1/M2)
+### Running the robot in MuJoCo
 
-Loads `configs/simbot.toml` (or `--config-dir <DIR>`), validates the passive
-table/cube contract and robot topology, checks IK reachability, and steps at
-500 Hz. Default duration is 60 simulated seconds; `--seconds <SECONDS>`
-overrides it. Exits 0 when all checks pass and 1 on failure.
+- Built-in debug viewer (opens the M2 robot + cube scene in a desktop window):
+  `cargo run -p simbot-cli -- view --seconds 30`. It uses the configured scene
+  and exits 1 with `debug viewer unavailable` if no X11/Wayland display is
+  reachable.
+- MuJoCo's native viewer (if installed and a display is available):
+  `simulate assets/robots/simbot/scene.xml`.
+- Headless simulation check with the robot at home:
+  `cargo run -p simbot-cli -- sim-check`.
+- Headless stereo eye capture: `cargo run -p simbot-cli -- capture --poses 3 --output captures`.
 
-Documented M2 home-stability limits live in `simbot_sim::robot_limits`:
-maximum robot joint drift 1.0 degree from the home keyframe, joint-limit
-violation tolerance `1e-4` rad, zero active robot contacts, and resting-cube
-limits from M1 (position drift `<= 1.0 mm`, orientation drift `<= 0.5 deg`,
-cubelet/hinge rotation `<= 0.5 deg`, penetration `<= 0.5 mm`).
+### `observe` (M3)
 
-### `capture` (M2)
+`observe` captures six settled eye views of the cube on a test-only passive
+stand (solved baseline by default, or `--scramble d-layer` for a fixed
+single-layer D test turn), calls DeepSeek `ObserveCube` and `PlanSolve`, and
+validates both. It writes to `--output <DIR>` (default `captures/m3`):
 
-`capture --poses <N>` (3 to 9, default 3) drives the neck with 50 Hz position
-targets while holding the arms and hands at home, waits for each pose to
-settle, copies a render snapshot, and renders `eye_left` and `eye_right`
-(640x480 RGB PNG) on a dedicated camera worker thread. Frames are written to
-`--output <DIR>` (default `captures/`) with:
+- `view_XX.jpg`: the JPEG images sent to DeepSeek;
+- `manifest.json`: view metadata and local test-only presentation notes;
+- `observe_prompt.txt`, `observe_prompt_retry_N.txt`,
+  `plan_prompt.txt`, `plan_prompt_retry_N.txt`: auditable text prompts (no
+  image bytes, no oracle data);
+- `observation.json`, `plan.json`: validated model outputs;
+- `evaluation.json`: oracle comparison, per-attempt call metadata, token usage,
+  latency, hashes, and retries;
+- `report.txt`: human-readable summary.
 
-- `pose_XX_<pose>_<camera>.png`: RGB frame;
-- `pose_XX_<pose>_<camera>.json`: view metadata (view id, camera id/name,
-  pose index/name, measured head pan/tilt, simulation time, dimensions);
-- `manifest.json`: all frames and capture summary.
+Use `--replay <FILE>` to run without a key or network through the same strict
+parser/validator, `--max-moves <N>` to bound the plan, and
+`--validation-retries <N>` to control model-output retry attempts. The
+capture/request path is entirely off any robot control loop (M4 adds the loop),
+and the simulator oracle is used only for local evaluation, never in requests.
 
-Exits 0 when all poses settle and all frames validate; exits 1 on invalid pose
-count, missing robot/cameras, camera failure, or empty/corrupt frames.
+### `sim-check`, `capture`, `view`, and later commands
 
-### `view` (M2, optional debug viewer)
-
-Opens a winit/glutin desktop window rendering a free debug camera from copied
-snapshots. The physics thread publishes snapshots through a latest-wins slot
-using `try_lock`, so a slow or stalled desktop cannot block simulation/control.
-The viewer is **not** part of the robot or perception path. On a headless host
-without a reachable X11/Wayland compositor it exits 1 with a clear
-`debug viewer unavailable` message.
-
-### `doctor`, `probe deepseek`, and later commands
-
-`doctor` reports Rust/Cargo, MuJoCo FFI, clang/libclang, OpenGL/EGL, key file
-presence/permission warnings (never the key), and config validation.
-`probe deepseek` runs the M1 model-list and image-input capability probe.
-
-`run`, `solve --seed <SEED>`, and `eval` remain later-milestone placeholders;
-they parse arguments, state that they are not implemented, make no
-simulation/network call, and exit with code 2.
+- `sim-check` loads `configs/simbot.toml` (or `--config-dir <DIR>`), audits the
+  motor-free cube/table and M2 robot, checks IK reachability, and runs 500 Hz
+  stability checks (default 60 simulated seconds). Exits 0 when all checks
+  pass and 1 on failure.
+- `capture --poses <N>` (3-9, default 3) settles the neck at each pose and
+  writes `eye_left`/`eye_right` PNGs, per-view JSON sidecars, and
+  `manifest.json` under `--output` (default `captures/`).
+- `view` is an optional winit/glutin debug viewer reading copied snapshots
+  through a non-blocking latest-wins slot. It is not part of perception.
+- `doctor` reports Rust/Cargo, MuJoCo FFI, clang/libclang, OpenGL/EGL, key
+  presence/permission warnings (never the key), and config validation.
+- `run`, `solve --seed <SEED>`, and `eval` remain later-milestone placeholders
+  and exit 2 without simulation or network calls.
 
 ## Configuration and key handling
 
 The config directory defaults to `configs/` and can be overridden with
 `--config-dir <DIR>`. `configs/simbot.toml` points at
-`assets/robots/simbot/scene.xml`. Unknown config fields are rejected.
+`assets/robots/simbot/scene.xml`; unknown config fields are rejected.
+`configs/deepseek.toml` contains the reconciled `deepseek-flash` model, image
+limits, JPEG quality, inference controls, validation thresholds, and solve
+budgets, never the API key.
 
-`configs/deepseek.toml` never contains the API key. The key is loaded by
-`simbot-core` from `~/.config/simbot_deepseek_key`, or from
+The key is loaded by `simbot-core` from `~/.config/simbot_deepseek_key`, or from
 `SIMBOT_DEEPSEEK_KEY_FILE` when set. Surrounding whitespace is trimmed, and
-`Debug`, `Display`, diagnostics, probe details, and the tracing writer redact
-the key.
+`Debug`, `Display`, diagnostics, probe details, client metadata, reports, and
+the tracing writer redact the key and never log authorization headers.
 
 ## License and attribution
 
@@ -272,6 +285,8 @@ Project code and custom assets are under the Apache License 2.0; see
 [LICENSE](LICENSE). M1 vendors the official MuJoCo 3x3x3 cube model, textures,
 and upstream Apache-2.0 license under `assets/cube/`; see
 [assets/cube/NOTICE](assets/cube/NOTICE), [NOTICE](NOTICE), and
-[docs/licensing.md](docs/licensing.md). M2 adds only project-owned robot, arm,
-hand, and scene assets under `assets/robots/simbot/`; no third-party Menagerie
-or Shadow Hand files are vendored, as recorded in [NOTICE](NOTICE).
+[docs/licensing.md](docs/licensing.md). M2 adds project-owned robot, arm, hand,
+and scene assets under `assets/robots/simbot/`; no third-party Menagerie or
+Shadow Hand files are vendored. M3 adds project-owned code and synthetic replay
+fixtures under `tests/recorded_deepseek/`; no live account data or API keys are
+stored in the repository.
