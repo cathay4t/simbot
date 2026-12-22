@@ -28,6 +28,10 @@ are goals, not promises; results must always be reported honestly.
 | [M6](M6.md) | DeepSeek-driven end-to-end physical solve | M3, M5 | At least one complete physical solve; every move from DeepSeek | Planned |
 | [M7](M7.md) | Reliability, evaluation, and recovery | M6 | Batch evaluation, recovery, replay, honest reporting | Planned |
 | [M8](M8.md) | Stretch: learned skills and speed (optional) | M7 | Optional learned skills/speedups with no regressions | Planned |
+| [M9](M9.md) | Optional: Task-layer high-level tool-calling agent | M7 | High-level tools only; probe-gated; measured A/B vs baseline; no safety regressions | Planned |
+
+M8 and M9 are independent optional tracks after M7; neither is required for
+v1.
 
 ## Rules
 
@@ -36,6 +40,11 @@ are goals, not promises; results must always be reported honestly.
 - No milestone may introduce a deterministic Rubik's cube solver, a local
   color-recognition algorithm in the solve loop, a cube actuator, a motorized
   fixture, a qpos teleport, kinematic pinning, or extra perception cameras.
+- LLM-facing tool calls, if introduced in M9, must be high-level semantic
+  actions validated and executed by the deterministic compiler, skill, and
+  safety layers. Low-level motion, grip, or range-measurement tools are
+  forbidden in the autonomous solve loop; any raw debug/teleop controls must
+  remain a separate, human-supervised mode.
 - Acceptance evidence must be measured, reproducible, and recorded in the
   repository. Report failures and limitations with the result.
 - If a gate fails (for example, DeepSeek rejects image input), stop and bring
@@ -54,7 +63,7 @@ are goals, not promises; results must always be reported honestly.
 | R3: MuJoCo only, no real hardware | M1, M2, all later milestones |
 | R4: two hands solve a 3x3 Rubik's cube | M5, M6, M7 |
 | R5: motor-free cube, arms-only changes, realistic friction/weight | M1, M5, M6 |
-| R6: DeepSeek handles vision and solve plan from 3+ shots; no deterministic solver | M3, M6, M7 |
+| R6: DeepSeek handles vision and solve plan from 3+ shots; no deterministic solver | M3, M6, M7, M9 (optional) |
 | R7: milestones in `docs/milestones/M0.md` and later | This directory |
 
 ## Definition of done for v1
@@ -68,4 +77,4 @@ are goals, not promises; results must always be reported honestly.
 - Every solve is reproducible from a seed and recorded API responses, with
   no cube or fixture actuators and no qpos edits during the solve segment.
 - Success rates, failure modes, and limitations are reported honestly.
-- M8 is optional and not required for v1.
+- M8 and M9 are optional and not required for v1.

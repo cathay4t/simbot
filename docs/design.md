@@ -80,7 +80,7 @@ evaluation, licensing care, and off-control-loop planning.
 | R4 | Two hands solve a 3x3 Rubik's cube | Bimanual skills hold, reorient, and turn layers |
 | R5 | Cube has no motor; only arms change it; realistic friction and weight | Motor-free physical cube, free joint, calibrated mass/inertia/friction/detents; passive table only |
 | R6 | DeepSeek handles vision and solve planning from 3+ shots; no deterministic cube solver | DeepSeek observer/planner + strict validation + command compiler |
-| R7 | Milestones in `docs/milestones/M0.md` and later | `docs/milestones/README.md` and M0-M8 |
+| R7 | Milestones in `docs/milestones/M0.md` and later | `docs/milestones/README.md` and M0-M9 |
 
 ### 2.2 Non-goals for v1
 
@@ -93,6 +93,13 @@ evaluation, licensing care, and off-control-loop planning.
   during a solve.
 - Putting network, vision, or DeepSeek calls inside the 50 Hz control loop.
 - Letting an LLM output joint angles, motor torques, or arbitrary policy paths.
+- Low-level LLM tool calls for raw motion, grip, or distance measurement in
+  the autonomous solve loop (for example `move with speed and direction`,
+  raw `grip_object`, or a hand rangefinder). Any raw debug/teleop controls
+  must be a separate, human-supervised mode, never reachable by the solve
+  agent.
+- Feeding raw simulator ground-truth geometry (for example exact object
+  distances or cube poses) to DeepSeek through synthetic sensing tools.
 - Extra perception cameras beyond the robot's two eyes.
 - Full in-hand speedcubing or research-grade dexterous manipulation benchmarks.
 - Product-level robustness or polished UI.
@@ -135,6 +142,7 @@ complete, or replace a plan by computing a solution.
 | Planning | DeepSeek API, key from `~/.config/simbot_deepseek_key` | User requirement; slow, off-control-loop planning is acceptable |
 | Solver | None; DeepSeek is the only solve-sequence source | User requirement |
 | Evaluation | Simulator facelet oracle only for tests/metrics | Keeps solve loop honest without a local solver |
+| Task orchestration | Deterministic `SolveCubeTask` baseline; optional M9 Task-layer tool-calling agent using high-level semantic tools only | Keeps real-time control, validation, and safety deterministic while allowing a measured recovery experiment |
 
 ## 4. System architecture
 
@@ -142,10 +150,10 @@ complete, or replace a plan by computing a solution.
 
 ```text
 +---------------------- Task Layer (off the control loop) ----------------------+
-| SolveCubeTask                                                                |
-| capture views -> DeepSeek observe -> validate -> DeepSeek plan -> validate   |
-| -> CommandCompiler -> SkillGoal / RobotCommand                               |
-| No solver. No actuators.                                                     |
+| SolveCubeTask (M6 baseline): capture views -> DeepSeek observe -> validate   |
+| -> DeepSeek plan -> validate -> CommandCompiler -> SkillGoal / RobotCommand  |
+| Optional M9 agent: high-level tools only -> same compiler/skill path         |
+| No solver. No actuators. No low-level LLM motion tools.                      |
 +------------------------------------+-----------------------------------------+
                                      | RobotCommand / SkillGoal (typed, TTL)
                                      v
@@ -171,7 +179,7 @@ Supporting:
 
 | Layer | Owns | Must not do |
 | --- | --- | --- |
-| Task | Goal, view capture orchestration, DeepSeek calls, plan validation, command compilation | Write actuators, run in the control tick, contain a cube solver |
+| Task | Goal, view capture orchestration, DeepSeek calls, plan validation, command compilation; optional M9 high-level tool agent | Write actuators, run in the control tick, contain a cube solver, expose raw motion/grip/distance tools to the LLM |
 | Skill | Deterministic skill sequencing, preconditions, progress, completion, timeouts | Call DeepSeek, bypass safety, invent solutions |
 | Control | 50 Hz loop, observation builder, scripted/ONNX policy, action scaling, sole `data.ctrl` writer | Block on network/rendering, modify qpos directly |
 | State | Coherent `StateSnapshot` with timestamps and staleness | Fake freshness, expose oracle facelets to the planner |
@@ -630,6 +638,54 @@ All requests, responses, token counts, timings, and parsed plans are logged
 with the API key redacted. Recorded responses can be replayed for deterministic
 evaluation without network access.
 
+### 7.7 Optional Task-layer tool-calling agent (M9)
+
+The deterministic M6 `SolveCubeTask` flow above is the baseline. M9 may
+evaluate an opt-in Task-layer agent that uses DeepSeek function calling to
+choose high-level actions. It does not replace the Skill, Control, or Safety
+layers, runs off the 50 Hz control tick, and is not required for v1.
+
+Capability gate: before implementation, a live probe must confirm that the
+configured DeepSeek model supports OpenAI-compatible `tools` / `tool_calls`
+with strict argument validation. The preferred vision path is `observe_cube`,
+which runs the existing camera capture and `ObserveCube` protocol internally
+and returns a validated observation. If the agent must receive raw images
+directly, image feedback in a tool result or an approved follow-up user
+message must also be verified. If tool calling is absent or unreliable, M9
+stops with the probe evidence and is not adopted.
+
+Allowed high-level tool surface:
+
+| Tool | Arguments / backing | Returned measured feedback |
+| --- | --- | --- |
+| `observe_cube` | optional requested canonical views; settled 3+ view capture + `ObserveCube` + validation | validated observation, confidence, needed views, image hashes |
+| `turn_face` | `face` enum, `turns` in 1/2/3; `CommandCompiler` + turn skill | measured rotation, stability, contact/safety status, `SkillStatus`, failure reason |
+| `reorient_cube` | valid `top`/`front`/`right` triad; reorient skill | measured orientation and `SkillStatus` |
+| `pick_cube` / `place_cube` | bounded semantic arguments; physical skills | measured grasp/placement and `SkillStatus` |
+| `get_task_status` | none; `TaskObservation` | busy, active skill/phase, last result, safety state, remaining budgets |
+
+The tool executor is deterministic:
+
+- It validates tool name, arguments, preconditions, TTL, and budgets before
+  any skill runs; unknown or forbidden tools are rejected.
+- It maps accepted calls to `RobotCommand` / `SkillGoal` and never writes
+  actuators or qpos.
+- It requires a fresh validated observation before motion and enforces a
+  re-observation cadence; the model's memory is not trusted for cube state.
+- It returns measured evidence from the Skill, State, and Safety layers; a
+  model cannot declare a skill succeeded.
+- It enforces tool-call, move, API, wall-time, consecutive-failure, and
+  no-progress budgets; safety stop always preempts the agent.
+
+Forbidden as solve-agent tools: raw motion with speed/direction, raw
+`grip_object`, raw `hand_close`, joint targets, torques, actuator commands,
+a nearest-object distance tool, or raw simulator geometry. Those remain
+internal skills. If raw debug/teleop controls are ever added, they must be a
+separate human-supervised mode and must not be reachable by the autonomous
+solve agent. The M6 deterministic Task Layer remains the default and
+fallback; M9 adoption requires the A/B comparison defined in
+`docs/milestones/M9.md`.
+
 ## 8. Commands, skills, control, and safety
 
 ### 8.1 End-to-end command pipeline
@@ -692,6 +748,10 @@ pub struct PolicyCommand {
 ```
 
 - Task Layer emits `RobotCommand` / `SkillGoal`, never joint targets.
+- The optional M9 Task agent, if adopted, sits above the CommandCompiler and
+  can invoke only the high-level tools in section 7.7. It still emits
+  `RobotCommand` / `SkillGoal` through the same deterministic compiler,
+  skill, and safety path and never reaches `data.ctrl`.
 - Skill Layer converts commands into per-tick `PolicyCommand`.
 - Control Layer converts `PolicyCommand` plus `StateSnapshot` into actuator
   targets, applies safety, and writes `data.ctrl`.
@@ -874,7 +934,7 @@ simbot/
     licensing.md             # license and attribution plan
     milestones/
       README.md
-      M0.md ... M8.md
+      M0.md ... M9.md
   scripts/
     check                    # CI-ready fmt/clippy/test wrapper
   tests/
@@ -967,6 +1027,11 @@ are opt-in and read the key from `~/.config/simbot_deepseek_key`.
   force/penetration limits, drop rate, duration, retries.
 - **End-to-end tests**: seeded scrambles, full solve loop, plan validity,
   replanning, recovery, safety trips, oracle final check, replay hash.
+- **Optional tool-agent tests (M9)**: strict tool-schema and argument
+  rejection, unknown/forbidden tool rejection, stale-observation checks,
+  measured tool-result validation, deterministic budget and safety
+  preemption, offline trace replay, and A/B comparison against the
+  deterministic Task baseline.
 - **No-cheat audit**: assert zero cube actuators, zero table actuators, no
   qpos/qvel writes during the solve segment, no kinematic pinning, no hidden
   forces, and no oracle input to the Task/DeepSeek path.
@@ -983,6 +1048,9 @@ are opt-in and read the key from `~/.config/simbot_deepseek_key`.
   drop rate, maximum contact force, maximum penetration, simulated time.
 - End-to-end: solve rate, moves per solve, wall time, API calls, recoveries,
   safety trips, deterministic replay hash.
+- Optional M9 tool agent: tool calls per solve, rejected/forbidden calls,
+  observation freshness, recovery rate, context tokens, and comparison
+  against the deterministic baseline.
 - Honest reporting: failed and aborted runs are reported with their reason;
   no cherry-picking and no silent retries that hide failures.
 
@@ -1000,6 +1068,7 @@ are opt-in and read the key from `~/.config/simbot_deepseek_key`.
 | API cost/latency with slow replanning | Medium | Off-control-loop worker; one move per cycle initially; record/replay; batch moves only after evaluation |
 | Rust FFI safety | Medium | Keep all `unsafe` in `simbot-sim::ffi`; one sim/control owner; copied snapshots; tests under Miri/ASan where practical |
 | Contact tuning hides instability | Medium | Force/penetration guards, negative-control tests, no friction changes during solve, log all contact metrics |
+| LLM tool-calling agent erodes real-time/safety layering | Medium | Optional M9 only; high-level semantic tools backed by deterministic Skill/Compiler/Safety; no raw motion/grip/distance tools; capability probe gate; deterministic Task baseline remains default |
 
 ## 12. Milestones
 
@@ -1017,6 +1086,7 @@ The full milestone files live under `docs/milestones/`. The index is
 | M6 | DeepSeek-driven end-to-end physical solve | At least one full physical solve; every move from DeepSeek |
 | M7 | Reliability, evaluation, and recovery | Batch evaluation with recovery, replay, honest metrics |
 | M8 | Stretch: learned skills and speed | Optional learned skills/ONNX or speedups with no regressions |
+| M9 | Optional: Task-layer high-level tool-calling agent | Probe-gated high-level tools only; measured A/B vs deterministic baseline; no safety regressions or low-level LLM motion tools |
 
 ## 13. Open decisions
 
@@ -1047,6 +1117,11 @@ The full milestone files live under `docs/milestones/`. The index is
 7. **Success targets.** M6 requires one complete physical solve. M7 initial
    target is at least 50% on 20 random scrambles, stretch 80%, with honest
    reporting; adjust only with user agreement and evidence.
+8. **DeepSeek tool-calling support (M9 gate).** Not yet probed. M9 requires
+   live evidence for OpenAI-compatible `tools` / `tool_calls` with strict
+   argument validation, plus a workable vision feedback path. If unsupported
+   or unreliable, skip M9 and keep the deterministic Task Layer; do not
+   emulate an agent loop with raw motion tools or add local perception.
 
 ## 14. Glossary
 

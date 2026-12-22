@@ -249,7 +249,7 @@ tests/
 docs/
   design.md                 overall design baseline
   licensing.md              license and attribution record
-  milestones/               M0-M8 exit-gated milestones
+  milestones/               M0-M9 exit-gated milestones
 scripts/check               CI-ready formatting, lint, and test command
 NOTICE                      third-party and project asset notices
 ```
