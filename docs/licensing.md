@@ -1,6 +1,6 @@
 # License and Attribution Plan
 
-Status: M0 baseline, 2026-12-22
+Status: M1 record, 2026-12-22
 Scope: project code, vendored assets, recorded API data, and external system
 components
 
@@ -27,21 +27,29 @@ skill may download an asset. Before any third-party file is copied into
 If license terms are unclear or conflict with Apache-2.0, stop and ask the
 user before vendoring.
 
-## 3. Asset inventory and planned additions
+## 3. Asset inventory
 
-No third-party assets are vendored in M0.
+Vendored in M1:
+
+| Asset | Status | Upstream / license | Attribution |
+| --- | --- | --- | --- |
+| Official MuJoCo 3x3x3 cube model (`assets/cube/cube_physical.xml`, 27 textures) | Vendored in M1 | `https://github.com/google-deepmind/mujoco/tree/main/model/cube`, commit `51684e91f09be39c649a82c4f5d9e3f45145284b` (model update `9a1af89e65c238c5f85faab5c7f7ffeb3270e428`), Apache-2.0 | Verbatim `assets/cube/LICENSE`; `assets/cube/NOTICE` and root `NOTICE` record source, commit, and modifications: removed six face motors/actuator section, added `cube_free` free joint, positioned core at z=0.0285 m; preserved cubelets, joints, geoms, contact pairs, friction, detents, masses, and inertia |
+| Upstream motorized cube fixture (`crates/simbot-sim/tests/fixtures/cube_3x3x3_upstream.xml`) | Test-only in M1 | Same upstream source and Apache-2.0 license | `assets/cube/NOTICE` and root `NOTICE`; only `texturedir` adjusted to the vendored textures; never referenced by a runtime scene |
+| Project-owned cube scene (`assets/cube/scene.xml`) | Vendored in M1 | Project-owned, Apache-2.0 | No third-party attribution required |
+
+Planned or undecided:
 
 | Asset | Status | Upstream / license | Attribution plan |
 | --- | --- | --- | --- |
-| Official MuJoCo 3x3x3 cube model | Planned for M1 | MuJoCo repository, Apache-2.0 | Copy upstream license into `assets/cube/LICENSE`; record source and modifications (remove face motors, add free joint) in root `NOTICE` and `assets/cube/NOTICE` |
 | Arm model (`ufactory_xarm7` candidate) | Decision in M2 | MuJoCo Menagerie, BSD-3-Clause per design; verify before copying | Keep upstream license and attribution if vendored |
 | Custom arm fallback | If needed in M2 | Project-owned, Apache-2.0 | No third-party attribution required |
 | `simbot_hand_v1` custom hand | Planned for M2 | Project-owned, Apache-2.0 | No third-party attribution required |
 | Shadow Hand (optional) | Not required for v1 | Verify before considering | Only vendor if simulation cost and license review allow |
 
-Runtime assets must ship with the repository and be loaded from local paths.
-The final runtime cube must retain zero actuators and a free joint as required
-by the design; this is both a physics and a no-cheat requirement.
+Runtime assets ship with the repository and are loaded from local paths. The
+runtime cube retains zero actuators and a free joint as required by the design;
+this is both a physics and a no-cheat requirement and is enforced by
+`simbot sim-check` and the M1 tests.
 
 ## 4. External tools and libraries
 
@@ -74,10 +82,19 @@ for deterministic replay:
   response content for tests;
 - never include live secrets or private account data in logs or fixtures.
 
-## 6. M0 verification
+## 6. M1 verification
 
 - `LICENSE` is present at the repository root.
-- `NOTICE` exists as the root placeholder for vendored assets.
-- No files are vendored under `assets/` in M0.
-- The workspace contains no cube solver, local color recognizer, cube motor,
-  motorized fixture, or hardware driver code.
+- `assets/cube/LICENSE` is the verbatim upstream Apache-2.0 license;
+  `assets/cube/NOTICE` and root `NOTICE` record source, commit, modifications,
+  and attribution.
+- The runtime cube and passive scene contain no cube motors or fixture
+  actuators; `simbot sim-check` and `simbot-sim` no-cheat tests enforce this.
+- The upstream motorized model exists only under
+  `crates/simbot-sim/tests/fixtures/` for calibration comparisons and is not
+  referenced by any runtime XML.
+- The DeepSeek M1 probe recorded only the capability outcome, model names
+  reported by the service, base URL, and date; no key, authorization header,
+  or private account data was written to the repository.
+- The workspace contains no cube solver, local color recognizer, runtime cube
+  motor, motorized fixture, or hardware driver code.

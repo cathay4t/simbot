@@ -1,9 +1,10 @@
-# simbot runtime configuration skeleton.
-# Values are placeholders for M0; scene and loop behavior land in M1/M4.
+# simbot runtime configuration.
+# M1 uses the passive table/floor scene with the motor-free physical cube.
+# M2 will switch to the robot scene under assets/robots/simbot/.
 
 [simulation]
-# Runtime scene path. The asset is added in M1/M2.
-scene = "assets/robots/simbot/scene.xml"
+# Runtime scene path, relative to the working directory or config parent.
+scene = "assets/cube/scene.xml"
 # Deterministic physics/control seed.
 seed = 1
 # 500 Hz physics, 50 Hz control, 10 substeps per control tick.

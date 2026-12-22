@@ -11,6 +11,12 @@ publish.workspace = true
 [lints]
 workspace = true
 
+[dependencies]
+thiserror.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+
 [build-dependencies]
 bindgen = "0.73"
 pkg-config = "0.3"

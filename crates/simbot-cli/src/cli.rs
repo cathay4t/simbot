@@ -11,10 +11,11 @@ use clap::{Parser, Subcommand, ValueEnum};
     version,
     about = "self-contained MuJoCo Rubik's cube robot",
     long_about = "simbot is a self-contained Rust project for a MuJoCo-only \
-                  robot with two hands and two eyes. M0 provides the workspace, \
-                  config skeletons, DeepSeek key loading, and doctor \
-                  diagnostics. Scene loading, probing, control, and \
-                  manipulation arrive in later milestones."
+                  robot with two hands and two eyes. M1 provides the motor-free \
+                  calibrated 3x3 cube world, 500 Hz physics checks, state \
+                  snapshots, an isolated facelet oracle, and a live DeepSeek \
+                  vision capability probe. Robot, control, and manipulation \
+                  arrive in later milestones."
 )]
 pub struct Cli {
     /// Directory containing simbot.toml, control.toml, skills.toml, and
@@ -33,15 +34,19 @@ pub enum Commands {
     /// Check the Rust toolchain, MuJoCo FFI, tooling, key file, and configs.
     Doctor,
 
-    /// Probe an external capability (M1; no network call runs in M0).
+    /// Probe an external capability (M1: DeepSeek model list and image input).
     Probe {
         /// Capability to probe.
         #[arg(value_enum, default_value = "deepseek")]
         target: ProbeTarget,
     },
 
-    /// Load the simulation scene and run physics checks (M1).
-    SimCheck,
+    /// Load the simulation scene and run 500 Hz physics checks (M1).
+    SimCheck {
+        /// Simulated duration in seconds (default: 60).
+        #[arg(long, default_value_t = 60.0, value_name = "SECONDS")]
+        seconds: f64,
+    },
 
     /// Run the simulator and robot control loop (planned after M4/M5).
     Run,

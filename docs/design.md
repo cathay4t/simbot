@@ -396,15 +396,26 @@ command compiler are pure mapping/validation code.
 The user requirement is direct DeepSeek multimodal recognition: send 3+ camera
 shots and ask DeepSeek for the cube observation and solve sequence.
 
-Local evidence checked on 2026-12-22 is a warning, not a live verdict:
+Local evidence checked on 2026-12-22 was a warning, not a live verdict:
 
 - `~/Public_Sources/DeepSeek-Reasonix/internal/config/vision.go` treats
   official DeepSeek endpoints as text-only and refuses to attach image input.
 - The same source sets `visionModels` empty and
   `visionCapability = "unsupported"` for the official provider using
   `deepseek-v4-flash` and `deepseek-v4-pro`.
-- This does not prove what the user's key, account, model, or current gateway
-  accepts today. A live probe is required.
+- This did not prove what the user's key, account, model, or current gateway
+  accepted; a live probe was required.
+
+**Live probe result (2026-12-22):** `simbot probe deepseek` returned
+`image_input_supported` (HTTP 200, exit 0) against
+`https://api.deepseek.com`. The models endpoint listed `deepseek-flash` and
+`deepseek-v4-pro`; the configured `deepseek-v4-flash` was accepted and the
+response reported `model: deepseek-flash`. The generated test PNG was sent as
+an `image_url` data URL and the response reasoning described the image,
+confirming image content was processed. The M3 vision gate is therefore
+resolved in favor of the direct DeepSeek multimodal path; reconcile the
+configured model name with the listed `deepseek-flash` before M3 live
+evaluation.
 
 The probe command (`simbot probe deepseek`) runs in M1 and checks:
 
@@ -965,10 +976,15 @@ The full milestone files live under `docs/milestones/`. The index is
 
 ## 13. Open decisions
 
-1. **DeepSeek vision fallback.** If the M1 probe rejects image input, choose
-   between a split vision provider + DeepSeek planner, a different multimodal
-   provider, or a user-supplied DeepSeek multimodal endpoint. No local CV or
-   deterministic solver will be added.
+1. **DeepSeek vision fallback (resolved 2026-12-22).** M1's live probe
+   returned `image_input_supported` (HTTP 200) with the configured
+   `deepseek-v4-flash` alias accepted as `deepseek-flash`. Use the direct
+   DeepSeek multimodal path for M3; reconcile the model name against the
+   models list (`deepseek-flash`, `deepseek-v4-pro`) before live evaluation.
+   If a future endpoint rejects images, choose between a split vision provider
+   + DeepSeek planner, a different multimodal provider, or a user-supplied
+   DeepSeek multimodal endpoint. No local CV or deterministic solver will be
+   added.
 2. **Arm asset.** Vendor UFactory xArm7 from Menagerie (BSD-3-Clause) or use
    the custom 7-DoF MJCF fallback. Menagerie is not present locally today.
 3. **Hand asset.** Start with custom `simbot_hand_v1` (five fingers, 12-16 DoF)

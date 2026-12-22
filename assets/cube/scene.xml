@@ -1,0 +1,46 @@
+<mujoco model="simbot cube scene">
+  <!-- Passive scene for M1: the motor-free physical cube rests on a stationary
+       table with a high-friction rubber mat. No table or floor element has
+       joints, actuators, turntables, or moving parts. World z=0 is the mat
+       top; the floor is 0.75 m below. -->
+  <include file="cube_physical.xml"/>
+
+  <option timestep="0.002" integrator="discrete" cone="elliptic"
+          gravity="0 0 -9.81"/>
+
+  <visual>
+    <global azimuth="180" elevation="-20"/>
+    <headlight ambient="0.3 0.3 0.3" diffuse="0.6 0.6 0.6"
+               specular="0 0 0"/>
+  </visual>
+
+  <asset>
+    <material name="table_frame" rgba="0.35 0.28 0.22 1"
+              specular="0.1" shininess="0.2"/>
+    <material name="table_mat" rgba="0.14 0.20 0.16 1"
+              specular="0.05" shininess="0.1"/>
+    <material name="floor_mat" rgba="0.42 0.43 0.45 1"
+              specular="0.05" shininess="0.1"/>
+  </asset>
+
+  <worldbody>
+    <body name="floor" pos="0 0 -0.75">
+      <geom name="floor" type="plane" size="2 2 0.1"
+            material="floor_mat" friction="0.7 0.005 0.0001"
+            solref="0.01 1.0"/>
+    </body>
+
+    <body name="table" pos="0 0 0">
+      <geom name="table_top" type="box" pos="0 0 -0.03"
+            size="0.25 0.25 0.029" material="table_frame"
+            friction="0.6 0.005 0.0001" solref="0.01 1.0"/>
+      <geom name="table_mat" type="box" pos="0 0 -0.001"
+            size="0.20 0.20 0.001" material="table_mat"
+            friction="0.9 0.01 0.0002" solref="0.008 1.05"
+            solimp="0.95 0.99 0.001 0.5 2" condim="4"/>
+      <geom name="table_pedestal" type="box" pos="0 0 -0.3755"
+            size="0.06 0.06 0.3745" material="table_frame"
+            friction="0.7 0.005 0.0001" solref="0.01 1.0"/>
+    </body>
+  </worldbody>
+</mujoco>

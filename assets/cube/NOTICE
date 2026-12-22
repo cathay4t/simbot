@@ -1,0 +1,42 @@
+Official MuJoCo 3x3x3 cube model (derived runtime asset)
+========================================================
+
+Source:
+  https://github.com/google-deepmind/mujoco/tree/main/model/cube
+  Local upstream checkout: ~/Public_Sources/mujoco
+  Upstream commit: 51684e91f09be39c649a82c4f5d9e3f45145284b (2026-12-21)
+  Upstream files: model/cube/cube_3x3x3.xml, model/cube/assets/*.png,
+                  model/cube/README.md
+
+Upstream license:
+  Apache License, Version 2.0 (see LICENSE in this directory and the root
+  LICENSE). Copyright 2021 DeepMind Technologies Limited; cube model
+  originally contributed by Kevin Zakka (mujoco_cube). The upstream README
+  credits the calibrated mass, inertia, outer collision hulls, and internal
+  drive/detent update (2026-11-28).
+
+Vendored files:
+  assets/cube/cube_physical.xml
+  assets/cube/assets/*.png (27 cube texture images)
+  assets/cube/LICENSE
+
+Modifications for simbot:
+  - Removed the six face <motor> actuators, the <actuator> section, and the
+    cube_motor default class from cube_physical.xml.
+  - Added <freejoint name="cube_free"/> to the cube core body and set the
+    core initial position to z = 0.0285 m so the 57 mm cube rests on z = 0.
+  - Kept the 26 cubelets, 6 center hinges, 20 edge/corner ball joints, 184
+    geoms, 1,054 explicit contact pairs, 12 center excludes, calibrated
+    masses, official whole-cube inertia, seam/outer friction values, and
+    internal drive/detent contacts unchanged.
+  - Cube textures are byte-for-byte copies of the upstream PNG files.
+
+Test-only upstream fixture:
+  crates/simbot-sim/tests/fixtures/cube_3x3x3_upstream.xml is the unmodified
+  motorized upstream model (only compiler texturedir changed to point at the
+  vendored textures) for calibration comparisons. It must never be referenced
+  by a runtime scene.
+
+Additional scene asset (project-owned, Apache-2.0):
+  assets/cube/scene.xml adds a passive table, rubber mat, and floor with no
+  joints or actuators.

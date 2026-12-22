@@ -1,0 +1,75 @@
+<mujoco model="simbot cube pusher test fixture">
+  <!-- TEST FIXTURE ONLY. Extends the motor-free cube scene with a passive
+       contact bracket around the bottom and middle layers and a test-only
+       rotary two-finger turner for the top layer. The cube itself still has
+       zero actuators and a free joint; no qpos writes are used to turn a
+       face. The turner fingers can open radially to release the layer so its
+       internal detent can capture at 90 degrees. -->
+  <include file="../../../../assets/cube/scene.xml"/>
+  <compiler autolimits="true" texturedir="../../../../assets/cube/assets"/>
+
+  <asset>
+    <material name="pusher_metal" rgba="0.72 0.55 0.15 1"
+              specular="0.4" shininess="0.5"/>
+    <material name="pusher_rubber" rgba="0.85 0.25 0.15 1"
+              specular="0.05" shininess="0.1"/>
+  </asset>
+
+  <default>
+    <default class="holder_wall">
+      <geom type="box" size="0.005 0.03 0.018375"
+            material="pusher_metal" friction="0.8 0.01 0.0002"
+            solref="0.006 1.0" solimp="0.95 0.99 0.001"/>
+    </default>
+    <default class="turner_finger">
+      <geom type="capsule" size="0.004"
+            material="pusher_rubber" friction="1.1 0.02 0.001"
+            solref="0.005 1.0" solimp="0.95 0.995 0.0005"
+            condim="4"/>
+    </default>
+  </default>
+
+  <worldbody>
+    <body name="holder" pos="0 0 0">
+      <geom name="holder_px" class="holder_wall" pos="0.0336 0 0.019125"/>
+      <geom name="holder_nx" class="holder_wall" pos="-0.0336 0 0.019125"/>
+      <geom name="holder_py" class="holder_wall" pos="0 0.0336 0.019125"
+            size="0.03 0.005 0.018375"/>
+      <geom name="holder_ny" class="holder_wall" pos="0 -0.0336 0.019125"
+            size="0.03 0.005 0.018375"/>
+    </body>
+
+    <body name="turner" pos="0 0 0.075">
+      <joint name="turner_hinge" type="hinge" axis="0 0 1"
+             damping="0.01" armature="0.005"/>
+      <geom name="turner_arm" type="box" pos="0 0 0"
+            size="0.0325 0.003 0.003" material="pusher_metal"
+            contype="0" conaffinity="0"/>
+      <body name="finger_px" pos="0.0325 0 0">
+        <joint name="finger_px_slide" type="slide" axis="1 0 0"
+               range="-0.001 0.003" limited="true"
+               solreflimit="0.002 1.0" solimplimit="0.995 0.999 0.0001"
+               damping="2.0" armature="0.01"/>
+        <geom name="turner_finger_px" class="turner_finger"
+              fromto="0 0 -0.004 0 0 -0.0245"/>
+      </body>
+      <body name="finger_nx" pos="-0.0325 0 0">
+        <joint name="finger_nx_slide" type="slide" axis="-1 0 0"
+               range="-0.001 0.003" limited="true"
+               solreflimit="0.002 1.0" solimplimit="0.995 0.999 0.0001"
+               damping="2.0" armature="0.01"/>
+        <geom name="turner_finger_nx" class="turner_finger"
+              fromto="0 0 -0.004 0 0 -0.0245"/>
+      </body>
+    </body>
+  </worldbody>
+
+  <actuator>
+    <position name="turner_position" joint="turner_hinge" kp="20" kv="0.05"
+              ctrlrange="-1.8 1.8" forcerange="-0.6 0.6"/>
+    <motor name="finger_px_grip" joint="finger_px_slide"
+           ctrlrange="-8 8" gear="1"/>
+    <motor name="finger_nx_grip" joint="finger_nx_slide"
+           ctrlrange="-8 8" gear="1"/>
+  </actuator>
+</mujoco>

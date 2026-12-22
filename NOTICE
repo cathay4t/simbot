@@ -2,16 +2,49 @@ simbot
 Copyright 2026 the simbot authors
 Licensed under the Apache License, Version 2.0 (see LICENSE).
 
-Third-party assets
-==================
-No third-party assets are vendored in M0.
+Vendored third-party assets
+===========================
+
+Official MuJoCo 3x3x3 cube model
+--------------------------------
+- Source: https://github.com/google-deepmind/mujoco/tree/main/model/cube
+- Upstream local checkout: ~/Public_Sources/mujoco
+- Upstream commit: 51684e91f09be39c649a82c4f5d9e3f45145284b (2026-12-21)
+  (model update commit 9a1af89e65c238c5f85faab5c7f7ffeb3270e428, 2026-11-30)
+- Upstream license: Apache License, Version 2.0 (see assets/cube/LICENSE and
+  the root LICENSE). Copyright 2021 DeepMind Technologies Limited; cube model
+  originally contributed by Kevin Zakka (mujoco_cube).
+- Vendored files:
+  - assets/cube/cube_physical.xml
+  - assets/cube/assets/*.png (27 cube texture images; byte-for-byte upstream)
+  - assets/cube/LICENSE (verbatim upstream Apache-2.0 license)
+  - assets/cube/NOTICE (detailed attribution and modification record)
+- Modifications for simbot:
+  - Removed the six face <motor> actuators, the <actuator> section, and the
+    cube_motor default class from the runtime model.
+  - Added <freejoint name="cube_free"/> on the cube core and set the core
+    initial z position to 0.0285 m so the 57 mm cube rests on the z=0 mat.
+  - Kept the 26 cubelets, 6 center hinges, 20 ball joints, 184 geoms, 1054
+    explicit contact pairs, 12 excludes, calibrated masses, official
+    whole-cube inertia, outer/seam friction, and internal detents unchanged.
+
+Test-only upstream fixture (not a runtime asset)
+------------------------------------------------
+- crates/simbot-sim/tests/fixtures/cube_3x3x3_upstream.xml
+- Unmodified motorized upstream cube model (only compiler texturedir changed
+  to point at the vendored textures) used solely for torque calibration
+  comparison. It is never referenced by a runtime scene.
+
+Project-owned M1 scene asset
+----------------------------
+- assets/cube/scene.xml (Apache-2.0): passive table, high-friction rubber mat,
+  and floor with no joints or actuators, including the motor-free cube.
 
 Planned third-party assets (not yet present)
 --------------------------------------------
-- Official MuJoCo 3x3x3 cube model (Apache-2.0) - planned for M1, including
-  the upstream license and attribution alongside the asset.
 - Arm/hand assets (to be selected in M2; license review required before
   vendoring) - the fallback is a custom self-contained MJCF model.
+- No robot, hand, or camera assets are vendored in M1.
 
 Vendored asset policy
 =====================
@@ -22,7 +55,7 @@ Every third-party asset added under assets/ must:
 - be self-contained so runtime runs never fetch assets;
 - be omitted if unlicensed (unlicensed material is reference-only).
 
-See docs/licensing.md for the full license and attribution plan.
+See docs/licensing.md for the full license and attribution record.
 
 External system components (not redistributed)
 ==============================================

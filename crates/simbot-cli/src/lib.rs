@@ -4,6 +4,7 @@ pub mod cli;
 pub mod doctor;
 pub mod logging;
 pub mod probes;
+pub mod sim_check;
 
 use std::{path::Path, process::ExitCode};
 
@@ -20,21 +21,9 @@ pub const EXIT_NOT_IMPLEMENTED: u8 = 2;
 pub fn run(cli: Cli) -> ExitCode {
     match cli.command {
         Commands::Doctor => run_doctor(&cli.config_dir),
-        Commands::Probe { target } => {
-            logging::init_logging(None);
-            eprintln!(
-                "simbot probe {} is planned for M1; no network call was made.",
-                target.as_str()
-            );
-            ExitCode::from(EXIT_NOT_IMPLEMENTED)
-        }
-        Commands::SimCheck => {
-            logging::init_logging(None);
-            eprintln!(
-                "simbot sim-check is planned for M1; no scene was loaded and \
-                 no physics was run."
-            );
-            ExitCode::from(EXIT_NOT_IMPLEMENTED)
+        Commands::Probe { target } => run_probe(&cli.config_dir, target),
+        Commands::SimCheck { seconds } => {
+            run_sim_check(&cli.config_dir, seconds)
         }
         Commands::Run => {
             logging::init_logging(None);
@@ -58,6 +47,105 @@ pub fn run(cli: Cli) -> ExitCode {
             ExitCode::from(EXIT_NOT_IMPLEMENTED)
         }
     }
+}
+
+fn run_sim_check(config_dir: &Path, seconds: f64) -> ExitCode {
+    match sim_check::run_sim_check(config_dir, seconds) {
+        Ok(report) => {
+            print!("{}", report.render());
+            if report.passed {
+                ExitCode::from(EXIT_OK)
+            } else {
+                ExitCode::from(EXIT_FAILURE)
+            }
+        }
+        Err(error) => {
+            eprintln!("simbot sim-check failed: {error}");
+            ExitCode::from(EXIT_FAILURE)
+        }
+    }
+}
+
+fn run_probe(config_dir: &Path, target: cli::ProbeTarget) -> ExitCode {
+    match target {
+        cli::ProbeTarget::Deepseek => run_probe_deepseek(config_dir),
+    }
+}
+
+fn run_probe_deepseek(config_dir: &Path) -> ExitCode {
+    use simbot_core::{
+        config::ConfigBundle,
+        deepseek::{
+            key::load_deepseek_key,
+            probe::{
+                ProbeOutcome, ProbeReport, build_probe_agent,
+                probe_deepseek_image_support,
+            },
+        },
+        redaction::Redactor,
+    };
+
+    let config = match ConfigBundle::load_from_dir(config_dir) {
+        Ok(config) => config,
+        Err(error) => {
+            eprintln!(
+                "simbot probe deepseek: failed to load configs from {}: {error}",
+                config_dir.display()
+            );
+            return ExitCode::from(EXIT_FAILURE);
+        }
+    };
+    let loaded = match load_deepseek_key() {
+        Ok(loaded) => loaded,
+        Err(error) => {
+            let report = ProbeReport {
+                base_url: config.deepseek.api.base_url.clone(),
+                model: config.deepseek.api.model.clone(),
+                models_count: None,
+                configured_model_listed: None,
+                image_http_status: None,
+                response_model: None,
+                detail: Some(format!("DeepSeek key unavailable: {error}")),
+                outcome: ProbeOutcome::NetworkOrAuthError,
+            };
+            println!("simbot probe deepseek");
+            print!("{}", report.render());
+            return ExitCode::from(report.outcome.exit_code());
+        }
+    };
+
+    let key = &loaded.key;
+    logging::init_logging(Some(key));
+    let mut warnings = String::new();
+    for warning in &loaded.warnings {
+        warnings.push_str(&format!("[warn] {warning}\n"));
+    }
+
+    let report = match build_probe_agent(&config.deepseek.api) {
+        Ok(agent) => {
+            probe_deepseek_image_support(&config.deepseek.api, key, &agent)
+        }
+        Err(error) => ProbeReport {
+            base_url: config.deepseek.api.base_url.clone(),
+            model: config.deepseek.api.model.clone(),
+            models_count: None,
+            configured_model_listed: None,
+            image_http_status: None,
+            response_model: None,
+            detail: Some(format!("could not build probe client: {error}")),
+            outcome: ProbeOutcome::NetworkOrAuthError,
+        },
+    };
+
+    let mut summary = format!(
+        "simbot probe deepseek\nKey file: {}\n",
+        loaded.path.display()
+    );
+    summary.push_str(&warnings);
+    summary.push_str(&report.render());
+    let redactor = Redactor::from_secret(key.expose_secret());
+    print!("{}", redactor.redact_str(&summary));
+    ExitCode::from(report.outcome.exit_code())
 }
 
 fn run_doctor(config_dir: &Path) -> ExitCode {
