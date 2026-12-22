@@ -19,7 +19,7 @@ are goals, not promises; results must always be reported honestly.
 
 | ID | Title | Depends on | Exit gate | Status |
 | --- | --- | --- | --- | --- |
-| [M0](M0.md) | Bootstrap and design baseline | - | Rust workspace builds; CLI/doctor works; docs baseline; no solver code | Planned (docs drafted) |
+| [M0](M0.md) | Bootstrap and design baseline | - | Rust workspace builds; CLI/doctor works; docs baseline; no solver code | In progress (implementation verified; awaiting design acceptance) |
 | [M1](M1.md) | MuJoCo world and physical cube | M0 | Motor-free calibrated cube; physics tests pass; DeepSeek vision probe recorded | Planned |
 | [M2](M2.md) | Humanoid upper body: two arms, two hands, two eyes | M1 | Stable robot; two hands; exactly two eye cameras; capture 3+ views | Planned |
 | [M3](M3.md) | DeepSeek observation and solve-plan protocol | M2, M1 probe | 3+ images -> validated observation and legal plan; no local CV/solver | Planned |

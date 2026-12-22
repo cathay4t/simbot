@@ -1,0 +1,33 @@
+# simbot DeepSeek API and solve-budget configuration skeleton.
+# Never put the API key in this file. Load it from
+# ~/.config/simbot_deepseek_key or SIMBOT_DEEPSEEK_KEY_FILE.
+
+[api]
+base_url = "https://api.deepseek.com"
+model = "deepseek-v4-flash"
+connect_timeout_s = 10.0
+request_timeout_s = 120.0
+max_retries = 2
+retry_backoff_s = 2.0
+
+[images]
+min_per_observation = 3
+max_per_observation = 6
+max_width_px = 640
+max_height_px = 480
+jpeg_quality = 85
+
+[inference]
+temperature = 0.1
+max_output_tokens = 2048
+response_format = "json_object"
+reasoning_effort = "high"
+
+[validation]
+min_confidence = 0.75
+max_moves_per_plan = 20
+
+[budgets]
+replan_every_n_moves = 1
+max_api_calls_per_solve = 120
+max_total_moves_per_solve = 200

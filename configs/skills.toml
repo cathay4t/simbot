@@ -1,0 +1,47 @@
+# simbot skill manifest skeleton.
+# Entry poses and timeouts are placeholders pending M4/M5 calibration.
+
+[defaults]
+timeout_s = 10.0
+max_retries = 1
+settle_time_s = 0.2
+
+[skills.open]
+entry_pose = "home"
+timeout_s = 3.0
+max_retries = 1
+
+[skills.pinch]
+entry_pose = "open"
+timeout_s = 4.0
+max_retries = 1
+
+[skills.power]
+entry_pose = "open"
+timeout_s = 4.0
+max_retries = 1
+
+[skills.hook]
+entry_pose = "open"
+timeout_s = 4.0
+max_retries = 1
+
+[skills.pad]
+entry_pose = "open"
+timeout_s = 3.0
+max_retries = 1
+
+[skills.hold_cube]
+entry_pose = "open"
+timeout_s = 5.0
+max_retries = 1
+
+[skills.reorient_cube]
+entry_pose = "hold_cube"
+timeout_s = 8.0
+max_retries = 1
+
+[skills.place_cube]
+entry_pose = "hold_cube"
+timeout_s = 6.0
+max_retries = 1

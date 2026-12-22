@@ -1,0 +1,34 @@
+simbot
+Copyright 2026 the simbot authors
+Licensed under the Apache License, Version 2.0 (see LICENSE).
+
+Third-party assets
+==================
+No third-party assets are vendored in M0.
+
+Planned third-party assets (not yet present)
+--------------------------------------------
+- Official MuJoCo 3x3x3 cube model (Apache-2.0) - planned for M1, including
+  the upstream license and attribution alongside the asset.
+- Arm/hand assets (to be selected in M2; license review required before
+  vendoring) - the fallback is a custom self-contained MJCF model.
+
+Vendored asset policy
+=====================
+Every third-party asset added under assets/ must:
+- include its upstream license and attribution alongside the files;
+- be listed in this NOTICE with its source, license, and local path;
+- document any modifications made for simbot;
+- be self-contained so runtime runs never fetch assets;
+- be omitted if unlicensed (unlicensed material is reference-only).
+
+See docs/licensing.md for the full license and attribution plan.
+
+External system components (not redistributed)
+==============================================
+- MuJoCo 4.x is a system library discovered through pkg-config. It is linked
+  at build time and is not redistributed in this repository.
+- clang and libclang are build-time tools and are not redistributed.
+- OpenGL and EGL are system libraries and are not redistributed.
+- Rust crates keep their respective upstream licenses. When distributing a
+  binary, collect dependency notices from Cargo metadata.

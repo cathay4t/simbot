@@ -1,0 +1,30 @@
+[package]
+name = "simbot-cli"
+description = "Command-line interface and composition root for simbot"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[lib]
+name = "simbot_cli"
+path = "src/lib.rs"
+
+[[bin]]
+name = "simbot"
+path = "src/main.rs"
+
+[dependencies]
+clap.workspace = true
+simbot-core = { path = "../simbot-core" }
+simbot-sim = { path = "../simbot-sim" }
+tracing.workspace = true
+tracing-subscriber.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

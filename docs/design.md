@@ -56,7 +56,7 @@ The following decisions supersede the draft PLAN.md:
 
 | Topic | PLAN.md draft | Current design |
 | --- | --- | --- |
-| Implementation language | Python 3.12 | Rust, edition 2024 |
+| Implementation language | Python 3.12 | Rust, edition 2024, MSRV 1.100 |
 | Robot | Tier A arm + motorized fixture, Tier B two arms, Tier C dexterous hands | Two arms with two human-like hands and two eye cameras from the start; passive table; no motorized fixture |
 | Cube solving | Kociemba/pycuber behind an adapter | No deterministic solver; DeepSeek generates all solve sequences |
 | Vision | Later local/simulated perception | DeepSeek handles recognition from 3+ camera shots; no local CV in the solve loop |
@@ -125,7 +125,7 @@ complete, or replace a plan by computing a solution.
 
 | Area | Decision | Reason |
 | --- | --- | --- |
-| Language | Rust, edition 2024, Cargo workspace | User requirement; self-contained runtime; strong safety for FFI |
+| Language | Rust, edition 2024, MSRV 1.100, Cargo workspace | User requirement; self-contained runtime; strong safety for FFI |
 | MuJoCo binding | Direct FFI from system MuJoCo 4.x via pkg-config + bindgen | Host has MuJoCo 4.1.0; `mujoco-rs` 7.2.1 targets 3.17.0 and is not used for runtime |
 | Physics | 500 Hz (2 ms), control 50 Hz (20 ms), 10 substeps/tick | Matches cube model and real-time control budget |
 | Robot | Fixed humanoid upper body; 2 x 7-DoF arms; 2 x 5-finger hands; 2-DoF neck; 2 eye cameras | Satisfies two hands and two eyes without a mobile base |
@@ -816,9 +816,12 @@ simbot/
       src/main.rs            # CLI: run, observe, solve, eval, probe, doctor
   docs/
     design.md
+    licensing.md             # license and attribution plan
     milestones/
       README.md
       M0.md ... M8.md
+  scripts/
+    check                    # CI-ready fmt/clippy/test wrapper
   tests/
     fixtures/
     recorded_deepseek/       # replayable API responses for deterministic tests
@@ -840,8 +843,10 @@ wrappers above it. `simbot-core` can be tested without MuJoCo or network.
 
 System requirements:
 
-- Rust with edition 2024 support. Host has `rustc 1.103.0-nightly` and
-  `cargo 1.103.0-nightly`; the workspace avoids nightly-only features.
+- Rust 1.100 or newer with edition 2024 support. The workspace declares
+  `rust-version = "1.100"`. Host has stable `rustc 1.100.1` / `cargo 1.100.1`
+  and `rustc 1.103.0-nightly`; M0 is verified on stable 1.100.1, and the
+  workspace avoids nightly-only features.
 - MuJoCo 4.x development files discoverable through pkg-config. Host has
   MuJoCo 4.1.0 (`libmujoco.so.4.1.0`, `/usr/include/mujoco/mujoco.h`). The
   official cube model requires MuJoCo 3.17+.
@@ -881,6 +886,7 @@ cargo run -p simbot-cli -- sim-check
 cargo run -p simbot-cli -- solve --seed 1
 ```
 
+`scripts/check` runs the formatting, clippy, and test gates in one command.
 Offline checks must not require network or a live DeepSeek key. Live API tests
 are opt-in and read the key from `~/.config/simbot_deepseek_key`.
 

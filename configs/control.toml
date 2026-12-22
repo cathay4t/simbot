@@ -1,0 +1,19 @@
+# simbot control and safety configuration skeleton.
+# Gains and limits are placeholders pending M4/M5 calibration.
+
+[gains]
+joint_kp = 80.0
+joint_kd = 4.0
+impedance_stiffness = 300.0
+impedance_damping = 20.0
+
+[limits]
+max_joint_velocity_rad_s = 2.0
+max_actuator_torque_nm = 20.0
+max_action_rate_rad_s = 10.0
+
+[safety]
+max_contact_force_n = 30.0
+max_penetration_m = 0.005
+max_cube_speed_m_s = 0.5
+state_timeout_ms = 100.0

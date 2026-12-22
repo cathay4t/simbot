@@ -1,0 +1,18 @@
+# simbot runtime configuration skeleton.
+# Values are placeholders for M0; scene and loop behavior land in M1/M4.
+
+[simulation]
+# Runtime scene path. The asset is added in M1/M2.
+scene = "assets/robots/simbot/scene.xml"
+# Deterministic physics/control seed.
+seed = 1
+# 500 Hz physics, 50 Hz control, 10 substeps per control tick.
+physics_hz = 500
+control_hz = 50
+physics_substeps = 10
+# Headless is required on servers; the viewer is optional once implemented.
+headless = true
+
+[viewer]
+enabled = false
+target_fps = 60
