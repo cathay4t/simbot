@@ -3,3 +3,5 @@ target
 vendor/
 /target
 *.swp
+MUJOCO_LOG.TXT
+captures/

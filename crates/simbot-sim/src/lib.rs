@@ -1,25 +1,43 @@
 //! MuJoCo simulation boundary for simbot.
 //!
-//! M1 provides the motor-free physical cube scene, 500 Hz stepping, state
-//! snapshots, no-cheat audits, stability checks, and an isolated facelet
-//! oracle for tests and evaluation. All `unsafe` MuJoCo access stays in
-//! [`ffi`].
+//! M2 provides the motor-free physical cube scene, the humanoid upper-body
+//! robot, 500 Hz stepping, state snapshots, no-cheat and topology audits,
+//! home-pose stability checks, model-derived arm IK, offscreen stereo eye
+//! rendering, an optional debug viewer, and an isolated facelet oracle for
+//! tests and evaluation. All `unsafe` MuJoCo/EGL/GL access stays in [`ffi`].
 
+pub mod camera;
 pub mod ffi;
+pub mod ik;
 pub mod model;
 pub mod oracle;
 pub mod rng;
 pub mod state;
+pub mod viewer;
 
+pub use camera::{
+    CameraError, CameraFrame, CameraWorker, OffscreenRenderer, RenderOptions,
+    RgbImage,
+};
 pub use ffi::{
-    MujocoBuildInfo, build_info, header_version, runtime_version,
+    FreeCamera, MujocoBuildInfo, MujocoSnapshot, RenderContext, RenderScene,
+    SurfacelessEglContext, build_info, header_version, runtime_version,
     runtime_version_string,
 };
-pub use model::{SceneAudit, StabilityReport, World, WorldError};
+pub use ik::{
+    ArmFk, ArmIkSolution, ArmKinematics, ArmSide, IkError, PalmTarget,
+    verify_workspace_reachability, workspace_targets,
+};
+pub use model::{
+    CameraInfo, RobotStabilityReport, RobotTopology, SceneAudit,
+    StabilityReport, World, WorldError,
+};
 pub use rng::DeterministicRng;
 pub use state::{
-    ContactMetrics, ContactSummary, CubeState, HingeAngle, StateSnapshot,
+    ContactMetrics, ContactSummary, CubeState, HingeAngle, JointState,
+    RobotState, StateSnapshot,
 };
+pub use viewer::{SnapshotSlot, Viewer, ViewerError};
 
 /// Documented M1 rest-stability limits used by `sim-check` and tests.
 pub mod stability_limits {
@@ -33,6 +51,40 @@ pub mod stability_limits {
     pub const HINGE_ANGLE_RAD: f64 = 0.5 * std::f64::consts::PI / 180.0;
     /// Maximum allowed contact penetration (0.5 mm).
     pub const PENETRATION_M: f64 = 0.0005;
+}
+
+/// Documented M2 robot and camera contract values.
+pub mod robot_spec {
+    /// Stereo eye capture width in pixels.
+    pub const CAPTURE_WIDTH: usize = 640;
+    /// Stereo eye capture height in pixels.
+    pub const CAPTURE_HEIGHT: usize = 480;
+    /// Nominal eye baseline (65 mm).
+    pub const EYE_BASELINE_M: f64 = 0.065;
+    /// Minimum allowed horizontal field of view (degrees).
+    pub const MIN_HFOV_DEG: f64 = 65.0;
+    /// Maximum allowed horizontal field of view (degrees).
+    pub const MAX_HFOV_DEG: f64 = 75.0;
+    /// The only perception cameras in the robot model.
+    pub const CAPTURE_CAMERAS: [&str; 2] = ["eye_left", "eye_right"];
+    /// Degrees of freedom per arm.
+    pub const ARM_DOFS: usize = 7;
+    /// Minimum degrees of freedom per five-finger hand.
+    pub const HAND_DOFS_MIN: usize = 12;
+    /// Maximum degrees of freedom per five-finger hand.
+    pub const HAND_DOFS_MAX: usize = 16;
+    /// Fingers plus opposable thumb per hand.
+    pub const DIGITS_PER_HAND: usize = 5;
+}
+
+/// Documented M2 robot home-stability limits used by `sim-check` and tests.
+pub mod robot_limits {
+    /// Maximum allowed robot joint drift from the home pose (1.0 degree).
+    pub const HOME_JOINT_DRIFT_RAD: f64 = 1.0 * std::f64::consts::PI / 180.0;
+    /// Numerical tolerance for joint limit violations (rad).
+    pub const JOINT_LIMIT_TOLERANCE_RAD: f64 = 1.0e-4;
+    /// Maximum allowed contact force at rest (N).
+    pub const MAX_HOME_CONTACT_FORCE_N: f64 = 30.0;
 }
 
 /// Official cube target values (from the MuJoCo model README).

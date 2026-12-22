@@ -1,0 +1,56 @@
+<mujoco model="simbot humanoid robot scene">
+  <!-- M2 runtime scene: passive table/floor, motor-free physical cube, and the
+       fixed simbot upper body with two 7-DoF arms, two 15-DoF five-finger
+       hands, and exactly two stereo eye cameras. The table and floor have no
+       joints or actuators; the cube has a free joint and zero actuators. -->
+  <include file="../../cube/scene.xml"/>
+  <include file="upper_body.xml"/>
+
+  <compiler angle="radian" autolimits="true" texturedir="../../cube/assets"/>
+
+  <option timestep="0.002" integrator="discrete" cone="elliptic"
+          gravity="0 0 -9.81"/>
+
+  <visual>
+    <global azimuth="165" elevation="-22" offwidth="640" offheight="480"/>
+    <headlight ambient="0.38 0.38 0.38" diffuse="0.72 0.72 0.72"
+               specular="0.12 0.12 0.12"/>
+    <quality shadowsize="2048" offsamples="0"/>
+    <map znear="0.005" zfar="20"/>
+  </visual>
+
+  <worldbody>
+    <!-- Passive scene lighting for the eye cameras (no camera entities). -->
+    <light name="key_light" pos="0.55 -0.55 1.25" dir="-0.35 0.35 -1"
+           directional="true" diffuse="0.65 0.64 0.62" specular="0.25 0.25 0.25"/>
+    <light name="fill_light" pos="-0.55 0.20 0.85" dir="0.30 -0.20 -1"
+           directional="true" diffuse="0.45 0.48 0.55" specular="0.10 0.10 0.10"
+           castshadow="false"/>
+  </worldbody>
+
+  <contact>
+    <!-- Collision filters:
+         - The pedestal is bolted to the world at the table edge.
+         - Directly connected arm links overlap at revolute joint housings; filter
+           only those adjacent structural pairs so non-adjacent self-collisions,
+           arm/torso, arm/arm, and hand/cube contacts remain active. -->
+    <exclude name="pedestal_floor_mount" body1="robot_base" body2="floor"/>
+    <exclude name="left_shoulder_mount" body1="left_arm_shoulder_yaw" body2="left_arm_shoulder_roll"/>
+    <exclude name="right_shoulder_mount" body1="right_arm_shoulder_yaw" body2="right_arm_shoulder_roll"/>
+    <exclude name="left_elbow_wrist_pitch" body1="left_arm_elbow" body2="left_arm_wrist_pitch"/>
+    <exclude name="left_elbow_wrist_roll" body1="left_arm_elbow" body2="left_arm_wrist_roll"/>
+    <exclude name="left_wrist_cuff" body1="left_arm_forearm_roll" body2="left_arm_wrist_roll"/>
+    <exclude name="left_wrist_palm" body1="left_arm_forearm_roll" body2="left_hand"/>
+    <exclude name="right_elbow_wrist_pitch" body1="right_arm_elbow" body2="right_arm_wrist_pitch"/>
+    <exclude name="right_elbow_wrist_roll" body1="right_arm_elbow" body2="right_arm_wrist_roll"/>
+    <exclude name="right_wrist_cuff" body1="right_arm_forearm_roll" body2="right_arm_wrist_roll"/>
+    <exclude name="right_wrist_palm" body1="right_arm_forearm_roll" body2="right_hand"/>
+  </contact>
+
+  <keyframe>
+    <!-- Home configuration: cube resting on the mat 0.31 m in front of the torso,
+         neck looking down at the cube, both arms bent symmetrically with open
+         hands clear of the table, cube, and torso. -->
+    <key name="home" qpos="0.0000 -0.1200 0.0285 1.0000 0.0000 0.0000 0.0000 0.0000 0.0000 0.0000 0.0000 0.0000 0.0000 1.0000 0.0000 0.0000 0.0000 1.0000 0.0000 0.0000 0.0000 1.0000 0.0000 0.0000 0.0000 1.0000 0.0000 0.0000 0.0000 1.0000 0.0000 0.0000 0.0000 1.0000 0.0000 0.0000 0.0000 1.0000 0.0000 0.0000 0.0000 1.0000 0.0000 0.0000 0.0000 1.0000 0.0000 0.0000 0.0000 1.0000 0.0000 0.0000 0.0000 1.0000 0.0000 0.0000 0.0000 1.0000 0.0000 0.0000 0.0000 1.0000 0.0000 0.0000 0.0000 1.0000 0.0000 0.0000 0.0000 1.0000 0.0000 0.0000 0.0000 1.0000 0.0000 0.0000 0.0000 1.0000 0.0000 0.0000 0.0000 1.0000 0.0000 0.0000 0.0000 1.0000 0.0000 0.0000 0.0000 1.0000 0.0000 0.0000 0.0000 0.0000 1.1600 -0.1715 -0.1577 0.3993 2.2120 -0.3955 -0.5998 -0.8347 0.0400 0.0400 0.0300 0.0400 0.0400 0.0300 0.0400 0.0400 0.0300 0.0400 0.0400 0.0300 0.0000 0.0000 0.0000 0.1715 -0.1577 -0.3993 2.2120 0.3955 -0.5998 0.8347 0.0400 0.0400 0.0300 0.0400 0.0400 0.0300 0.0400 0.0400 0.0300 0.0400 0.0400 0.0300 0.0000 0.0000 0.0000"/>
+  </keyframe>
+</mujoco>

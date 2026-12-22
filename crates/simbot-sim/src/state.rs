@@ -13,6 +13,8 @@ pub struct StateSnapshot {
     pub sim_time: f64,
     /// Physical cube state (pose, velocity, and center hinge angles).
     pub cube: CubeState,
+    /// Robot joint state, when the runtime scene includes the robot.
+    pub robot: Option<RobotState>,
     /// Active contacts reported by MuJoCo.
     pub contacts: Vec<ContactSummary>,
     /// Total number of contacts detected by MuJoCo, active and inactive.
@@ -25,6 +27,30 @@ pub struct StateSnapshot {
     pub max_contact_force_n: f64,
     /// True when all checked state values are finite.
     pub finite: bool,
+}
+
+/// Physical state of the robot's scalar hinge joints.
+#[derive(Debug, Clone, PartialEq)]
+pub struct RobotState {
+    /// All robot hinge joints in model order.
+    pub joints: Vec<JointState>,
+    /// Neck pan angle in radians, if the neck joint exists.
+    pub neck_pan_rad: Option<f64>,
+    /// Neck tilt angle in radians, if the neck joint exists.
+    pub neck_tilt_rad: Option<f64>,
+}
+
+/// Position and velocity of one scalar robot joint.
+#[derive(Debug, Clone, PartialEq)]
+pub struct JointState {
+    /// Joint id in the MuJoCo model.
+    pub joint_id: usize,
+    /// Joint name.
+    pub name: String,
+    /// Joint position in radians.
+    pub position_rad: f64,
+    /// Joint velocity in radians per second.
+    pub velocity_rad_s: f64,
 }
 
 /// Physical cube state derived from the free-joint core and center hinges.

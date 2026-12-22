@@ -1,8 +1,9 @@
 //! Sole unsafe FFI boundary for MuJoCo.
 //!
 //! Bindings are generated from the installed MuJoCo 4.x headers at build time.
-//! All other modules in the workspace access MuJoCo through the safe wrappers
-//! in this module; no other file contains `unsafe`.
+//! All other modules in the workspace access MuJoCo, offscreen EGL, and glutin
+//! context creation through the safe wrappers in this module; no other file
+//! contains `unsafe`.
 
 #![allow(
     dead_code,
@@ -17,9 +18,19 @@
 use std::{
     ffi::{CStr, CString},
     fmt,
-    os::raw::{c_char, c_int},
+    os::raw::{c_char, c_int, c_void},
     path::Path,
+    sync::Arc,
 };
+
+use glutin::{
+    config::Config as GlutinConfig,
+    context::{ContextAttributesBuilder, NotCurrentContext},
+    display::{Display as GlutinDisplay, GlDisplay},
+    surface::{Surface as GlutinSurface, SurfaceAttributes, WindowSurface},
+};
+use glutin_egl_sys::egl;
+use raw_window_handle::RawWindowHandle;
 
 include!(concat!(env!("OUT_DIR"), "/mujoco_bindings.rs"));
 
@@ -45,6 +56,21 @@ pub const GEOM_PLANE: i32 = mjtGeom_mjGEOM_PLANE as i32;
 pub const GEOM_BOX: i32 = mjtGeom_mjGEOM_BOX as i32;
 /// MuJoCo geom type constant for a mesh.
 pub const GEOM_MESH: i32 = mjtGeom_mjGEOM_MESH as i32;
+
+/// MuJoCo fixed camera type.
+pub const CAMERA_FIXED: i32 = mjtCamera__mjCAMERA_FIXED as i32;
+/// MuJoCo free camera type.
+pub const CAMERA_FREE: i32 = mjtCamera__mjCAMERA_FREE as i32;
+/// MuJoCo scene category mask for all model elements.
+pub const CATEGORY_ALL: i32 = mjtCatBit__mjCAT_ALL as i32;
+/// MuJoCo offscreen framebuffer selector.
+pub const FRAMEBUFFER_OFFSCREEN: i32 = mjtFramebuffer__mjFB_OFFSCREEN as i32;
+/// MuJoCo window framebuffer selector.
+pub const FRAMEBUFFER_WINDOW: i32 = mjtFramebuffer__mjFB_WINDOW as i32;
+/// MuJoCo font scale used by render contexts.
+pub const FONT_SCALE_150: i32 = mjtFontScale__mjFONTSCALE_150 as i32;
+/// MuJoCo affine actuator bias type (position servos).
+pub const BIAS_AFFINE: i32 = mjtBias_mjBIAS_AFFINE as i32;
 
 /// MuJoCo installation metadata captured by the pkg-config build probe.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -139,6 +165,13 @@ impl Drop for MujocoModel {
         }
     }
 }
+
+// SAFETY: a compiled MuJoCo model is immutable after loading. simbot never
+// mutates it, and MuJoCo's read-only visualization and kinematics routines may
+// safely read the same model from multiple threads while each thread owns its
+// own `mjData`.
+unsafe impl Send for MujocoModel {}
+unsafe impl Sync for MujocoModel {}
 
 impl MujocoModel {
     /// Load and compile an MJCF or URDF model from `path`.
@@ -306,6 +339,8 @@ impl MujocoModel {
             self.ncam()
         } else if object_type == mjtObj_mjOBJ_ACTUATOR {
             self.nactuator()
+        } else if object_type == mjtObj_mjOBJ_KEY {
+            self.nkey()
         } else {
             0
         }
@@ -794,6 +829,206 @@ impl MujocoModel {
         let value = unsafe { *pointer.add(actuator_id * 2) };
         usize::try_from(value).ok()
     }
+
+    /// Actuator bias type.
+    pub fn actuator_biastype(&self, actuator_id: usize) -> Option<i32> {
+        if actuator_id >= self.nactuator() {
+            return None;
+        }
+        self.int_at(self.model().actuator_biastype, actuator_id)
+    }
+
+    /// Actuator control range `[min, max]`.
+    pub fn actuator_ctrl_range(&self, actuator_id: usize) -> Option<[f64; 2]> {
+        if actuator_id >= self.nu() {
+            return None;
+        }
+        let pointer = self.model().actuator_ctrlrange;
+        if pointer.is_null() {
+            return None;
+        }
+        let mut out = [0.0; 2];
+        // SAFETY: `actuator_id` is within `nu`, and `actuator_ctrlrange`
+        // holds two values per actuator control.
+        unsafe {
+            std::ptr::copy_nonoverlapping(
+                pointer.add(actuator_id * 2),
+                out.as_mut_ptr(),
+                2,
+            );
+        }
+        Some(out)
+    }
+
+    /// Actuator force range `[min, max]`.
+    pub fn actuator_force_range(&self, actuator_id: usize) -> Option<[f64; 2]> {
+        if actuator_id >= self.nu() {
+            return None;
+        }
+        let pointer = self.model().actuator_forcerange;
+        if pointer.is_null() {
+            return None;
+        }
+        let mut out = [0.0; 2];
+        // SAFETY: `actuator_id` is within `nu`, and `actuator_forcerange`
+        // holds two values per actuator control.
+        unsafe {
+            std::ptr::copy_nonoverlapping(
+                pointer.add(actuator_id * 2),
+                out.as_mut_ptr(),
+                2,
+            );
+        }
+        Some(out)
+    }
+
+    /// Find a camera id by name.
+    pub fn find_camera(&self, name: &str) -> Option<usize> {
+        self.find_object(mjtObj_mjOBJ_CAMERA, name)
+    }
+
+    /// Return a camera name.
+    pub fn camera_name(&self, id: usize) -> Option<String> {
+        self.object_name(mjtObj_mjOBJ_CAMERA, id)
+    }
+
+    /// Body that owns `camera_id`.
+    pub fn camera_bodyid(&self, camera_id: usize) -> Option<usize> {
+        if camera_id >= self.ncam() {
+            return None;
+        }
+        let value = self.int_at(self.model().cam_bodyid, camera_id)?;
+        usize::try_from(value).ok()
+    }
+
+    /// Vertical field of view of `camera_id` in degrees.
+    pub fn camera_fovy_deg(&self, camera_id: usize) -> Option<f64> {
+        if camera_id >= self.ncam() {
+            return None;
+        }
+        self.scalar_at(self.model().cam_fovy, camera_id)
+    }
+
+    /// Camera position in its body frame.
+    pub fn camera_pos(&self, camera_id: usize) -> Option<[f64; 3]> {
+        if camera_id >= self.ncam() {
+            return None;
+        }
+        self.arr3_at(self.model().cam_pos, camera_id)
+    }
+
+    /// Body position in its parent frame.
+    pub fn body_pos(&self, body_id: usize) -> Option<[f64; 3]> {
+        if body_id >= self.nbody() {
+            return None;
+        }
+        self.arr3_at(self.model().body_pos, body_id)
+    }
+
+    /// Body orientation in its parent frame (`w, x, y, z`).
+    pub fn body_quat(&self, body_id: usize) -> Option<[f64; 4]> {
+        if body_id >= self.nbody() {
+            return None;
+        }
+        self.arr4_at(self.model().body_quat, body_id)
+    }
+
+    /// Reference generalized position for `joint_id` (the scalar `qpos0`
+    /// value for hinge and slide joints).
+    pub fn joint_qpos0(&self, joint_id: usize) -> Option<f64> {
+        let qposadr = self.joint_qposadr(joint_id)?;
+        let pointer = self.model().qpos0;
+        if pointer.is_null() {
+            return None;
+        }
+        self.scalar_at(pointer, qposadr)
+    }
+
+    /// Geom contact type bitmask.
+    pub fn geom_contype(&self, geom_id: usize) -> Option<i32> {
+        if geom_id >= self.ngeom() {
+            return None;
+        }
+        self.int_at(self.model().geom_contype, geom_id)
+    }
+
+    /// Geom contact affinity bitmask.
+    pub fn geom_conaffinity(&self, geom_id: usize) -> Option<i32> {
+        if geom_id >= self.ngeom() {
+            return None;
+        }
+        self.int_at(self.model().geom_conaffinity, geom_id)
+    }
+
+    /// Body pair excluded from collision checking.
+    pub fn exclude_body_pair(
+        &self,
+        exclude_id: usize,
+    ) -> Option<(usize, usize)> {
+        let signature = self.exclude_signature(exclude_id)? as u32;
+        let first = usize::try_from(signature >> 16).ok()?;
+        let second = usize::try_from(signature & 0xffff).ok()?;
+        Some((first, second))
+    }
+
+    /// Copy this compiled model into a new independent allocation.
+    pub fn copy(&self) -> Result<Self, String> {
+        // SAFETY: `self.raw` is a valid compiled model; `mj_copyModel` with a
+        // null destination allocates a new model owned by the caller.
+        let raw = unsafe { mj_copyModel(std::ptr::null_mut(), self.raw) };
+        if raw.is_null() {
+            return Err("mj_copyModel returned null".to_owned());
+        }
+        Ok(Self { raw })
+    }
+
+    /// Number of keyframes.
+    pub fn nkey(&self) -> usize {
+        count(self.model().nkey)
+    }
+
+    /// Find a keyframe id by name.
+    pub fn find_keyframe(&self, name: &str) -> Option<usize> {
+        self.find_object(mjtObj_mjOBJ_KEY, name)
+    }
+
+    /// Return a keyframe name.
+    pub fn keyframe_name(&self, id: usize) -> Option<String> {
+        self.object_name(mjtObj_mjOBJ_KEY, id)
+    }
+
+    /// Copy the full `qpos` vector of keyframe `id`.
+    pub fn keyframe_qpos(&self, id: usize) -> Option<Vec<f64>> {
+        if id >= self.nkey() {
+            return None;
+        }
+        let nq = self.nq();
+        if nq == 0 {
+            return Some(Vec::new());
+        }
+        let pointer = self.model().key_qpos;
+        if pointer.is_null() {
+            return None;
+        }
+        // SAFETY: `key_qpos` holds `nkey * nq` values and `id < nkey`.
+        let slice =
+            unsafe { std::slice::from_raw_parts(pointer.add(id * nq), nq) };
+        Some(slice.to_vec())
+    }
+
+    /// Copy the model's default `qpos0` vector.
+    pub fn qpos0(&self) -> Vec<f64> {
+        let nq = self.nq();
+        if nq == 0 {
+            return Vec::new();
+        }
+        let pointer = self.model().qpos0;
+        if pointer.is_null() {
+            return Vec::new();
+        }
+        // SAFETY: `qpos0` holds `nq` values.
+        unsafe { std::slice::from_raw_parts(pointer, nq) }.to_vec()
+    }
 }
 
 /// A safe, owned wrapper around a MuJoCo data buffer created for one model.
@@ -874,6 +1109,22 @@ impl MujocoData {
         // SAFETY: model and data are valid and paired.
         unsafe {
             mj_resetData(model.raw, self.raw);
+            mj_forward(model.raw, self.raw);
+        }
+    }
+
+    /// Reset to a model keyframe and recompute derived state.
+    pub fn reset_keyframe(&mut self, model: &MujocoModel, key_id: usize) {
+        self.assert_model(model);
+        assert!(
+            key_id < model.nkey(),
+            "keyframe index {key_id} out of range (nkey={})",
+            model.nkey()
+        );
+        // SAFETY: model and data are valid and paired, and `key_id` is in
+        // range.
+        unsafe {
+            mj_resetDataKeyframe(model.raw, self.raw, key_id as c_int);
             mj_forward(model.raw, self.raw);
         }
     }
@@ -1181,6 +1432,708 @@ impl MujocoData {
             })
             .collect()
     }
+
+    /// Copy the simulation/visualization state from another data buffer that
+    /// uses the same model.
+    pub fn copy_from(&mut self, model: &MujocoModel, source: &MujocoData) {
+        self.assert_model(model);
+        source.assert_model(model);
+        // SAFETY: both data buffers belong to `model`, and MuJoCo's
+        // `mjv_copyData` copies state and visualization fields between them.
+        unsafe {
+            mjv_copyData(self.raw, model.raw, source.raw);
+        }
+    }
+
+    /// Scalar generalized position of a hinge or slide joint.
+    pub fn joint_position(
+        &self,
+        model: &MujocoModel,
+        joint_id: usize,
+    ) -> Option<f64> {
+        let adr = model.joint_qposadr(joint_id)?;
+        self.qpos(model).get(adr).copied()
+    }
+
+    /// Scalar generalized velocity of a hinge or slide joint.
+    pub fn joint_velocity(
+        &self,
+        model: &MujocoModel,
+        joint_id: usize,
+    ) -> Option<f64> {
+        let adr = model.joint_dofadr(joint_id)?;
+        self.qvel(model).get(adr).copied()
+    }
+
+    fn cam_arr3(
+        &self,
+        model: &MujocoModel,
+        camera_id: usize,
+    ) -> Option<[f64; 3]> {
+        self.assert_model(model);
+        if camera_id >= model.ncam() {
+            return None;
+        }
+        let mut out = [0.0; 3];
+        // SAFETY: `self.raw` is valid and `camera_id` is in range; `cam_xpos`
+        // holds three values per camera.
+        unsafe {
+            std::ptr::copy_nonoverlapping(
+                (*self.raw).cam_xpos.add(camera_id * 3),
+                out.as_mut_ptr(),
+                3,
+            );
+        }
+        Some(out)
+    }
+
+    /// Camera position in world coordinates.
+    pub fn camera_position(
+        &self,
+        model: &MujocoModel,
+        camera_id: usize,
+    ) -> Option<[f64; 3]> {
+        self.cam_arr3(model, camera_id)
+    }
+
+    /// Camera orientation in world coordinates (row-major, local-to-world).
+    pub fn camera_rotation(
+        &self,
+        model: &MujocoModel,
+        camera_id: usize,
+    ) -> Option<[[f64; 3]; 3]> {
+        self.assert_model(model);
+        if camera_id >= model.ncam() {
+            return None;
+        }
+        let mut values = [0.0; 9];
+        // SAFETY: `self.raw` is valid and `camera_id` is in range; `cam_xmat`
+        // holds nine values per camera.
+        unsafe {
+            std::ptr::copy_nonoverlapping(
+                (*self.raw).cam_xmat.add(camera_id * 9),
+                values.as_mut_ptr(),
+                9,
+            );
+        }
+        Some([
+            [values[0], values[1], values[2]],
+            [values[3], values[4], values[5]],
+            [values[6], values[7], values[8]],
+        ])
+    }
+}
+
+/// Exclusive owned copy of MuJoCo data referencing an immutable shared model.
+///
+/// The type is safe to move between threads: there is exactly one owner of the
+/// copied `mjData`, and the `mjModel` is never mutated after loading.
+pub struct MujocoSnapshot {
+    model: Arc<MujocoModel>,
+    data: MujocoData,
+}
+
+// SAFETY: `MujocoSnapshot` has unique ownership of its `mjData`; `MujocoModel`
+// is immutable and `Send + Sync`. No aliases to the raw data pointer exist.
+unsafe impl Send for MujocoSnapshot {}
+
+impl MujocoSnapshot {
+    /// Copy `source` into a new snapshot using `model`.
+    pub fn new(
+        model: Arc<MujocoModel>,
+        source: &MujocoData,
+    ) -> Result<Self, String> {
+        let mut data = MujocoData::new(&model)?;
+        data.copy_from(&model, source);
+        Ok(Self { model, data })
+    }
+
+    /// Borrow the immutable model.
+    pub fn model(&self) -> &MujocoModel {
+        &self.model
+    }
+
+    /// Clone the shared model handle.
+    pub fn model_arc(&self) -> Arc<MujocoModel> {
+        Arc::clone(&self.model)
+    }
+
+    /// Borrow the snapshot data.
+    pub fn data(&self) -> &MujocoData {
+        &self.data
+    }
+
+    /// Mutably borrow the snapshot data (used by visualization updates).
+    pub fn data_mut(&mut self) -> &mut MujocoData {
+        &mut self.data
+    }
+
+    /// Replace the snapshot state with `source`.
+    pub fn refresh_from(&mut self, source: &MujocoData) {
+        self.data.copy_from(&self.model, source);
+    }
+}
+
+/// Free-camera parameters for viewer rendering (never used for perception).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct FreeCamera {
+    /// Look-at point in world coordinates (m).
+    pub lookat: [f64; 3],
+    /// Distance from the look-at point (m).
+    pub distance: f64,
+    /// Azimuth in degrees.
+    pub azimuth: f64,
+    /// Elevation in degrees.
+    pub elevation: f64,
+    /// Whether to use an orthographic projection.
+    pub orthographic: bool,
+}
+
+impl Default for FreeCamera {
+    fn default() -> Self {
+        Self {
+            lookat: [0.0, -0.05, 0.20],
+            distance: 1.6,
+            azimuth: 165.0,
+            elevation: -22.0,
+            orthographic: false,
+        }
+    }
+}
+
+/// Safe owner of a MuJoCo visualization scene and render options.
+pub struct RenderScene {
+    scene: mjvScene,
+    option: mjvOption,
+}
+
+impl RenderScene {
+    /// Allocate a scene for `model` with room for `max_geoms` geoms.
+    pub fn new(model: &MujocoModel, max_geoms: i32) -> Self {
+        // SAFETY: zeroed POD structures are valid inputs to the default
+        // initializers, which initialize every field.
+        let mut scene = unsafe { std::mem::zeroed() };
+        let mut option = unsafe { std::mem::zeroed() };
+        // SAFETY: model is valid and the structures are properly initialized.
+        unsafe {
+            mjv_defaultScene(&mut scene);
+            mjv_defaultOption(&mut option);
+            mjv_makeScene(model.raw, &mut scene, max_geoms as c_int);
+        }
+        Self { scene, option }
+    }
+
+    /// Enable or disable visualization of one geom group.
+    pub fn set_geom_group_visible(&mut self, group: usize, visible: bool) {
+        if let Some(slot) = self.option.geomgroup.get_mut(group) {
+            *slot = u8::from(visible);
+        }
+    }
+
+    /// Restore MuJoCo's default visualization options.
+    pub fn reset_default_option(&mut self) {
+        // SAFETY: `self.option` is a valid allocated option structure.
+        unsafe { mjv_defaultOption(&mut self.option) };
+    }
+
+    /// Number of geoms currently in the abstract scene.
+    pub fn ngeom(&self) -> usize {
+        usize::try_from(self.scene.ngeom).unwrap_or(0)
+    }
+
+    /// Update the scene from a fixed model camera.
+    pub fn update_fixed_camera(
+        &mut self,
+        model: &MujocoModel,
+        data: &mut MujocoData,
+        camera_id: usize,
+    ) -> Result<(), String> {
+        if camera_id >= model.ncam() {
+            return Err(format!(
+                "camera index {camera_id} out of range (ncam={})",
+                model.ncam()
+            ));
+        }
+        // SAFETY: zeroed POD is initialized by the following field writes.
+        let mut camera: mjvCamera = unsafe { std::mem::zeroed() };
+        camera.type_ = CAMERA_FIXED as c_int;
+        camera.fixedcamid = camera_id as c_int;
+        self.update(model, data, &mut camera);
+        Ok(())
+    }
+
+    /// Update the scene from a free debug camera.
+    pub fn update_free_camera(
+        &mut self,
+        model: &MujocoModel,
+        data: &mut MujocoData,
+        camera: FreeCamera,
+    ) {
+        // SAFETY: zeroed POD is initialized by the following field writes.
+        let mut raw: mjvCamera = unsafe { std::mem::zeroed() };
+        raw.type_ = CAMERA_FREE as c_int;
+        raw.fixedcamid = -1;
+        raw.trackbodyid = -1;
+        raw.lookat = camera.lookat;
+        raw.distance = camera.distance;
+        raw.azimuth = camera.azimuth;
+        raw.elevation = camera.elevation;
+        raw.orthographic = c_int::from(camera.orthographic);
+        self.update(model, data, &mut raw);
+    }
+
+    fn update(
+        &mut self,
+        model: &MujocoModel,
+        data: &mut MujocoData,
+        camera: &mut mjvCamera,
+    ) {
+        data.assert_model(model);
+        // SAFETY: model and data are paired and valid; `mjv_updateScene`
+        // reads them and writes into the allocated abstract scene.
+        unsafe {
+            mjv_updateScene(
+                model.raw,
+                data.raw,
+                &self.option,
+                std::ptr::null(),
+                camera,
+                CATEGORY_ALL as c_int,
+                &mut self.scene,
+            );
+        }
+    }
+}
+
+impl Drop for RenderScene {
+    fn drop(&mut self) {
+        // SAFETY: `self.scene` was initialized by `mjv_makeScene` and is not
+        // used after this drop.
+        unsafe { mjv_freeScene(&mut self.scene) };
+    }
+}
+
+fn mjr_rect(viewport: [i32; 4]) -> mjrRect {
+    mjrRect {
+        left: viewport[0],
+        bottom: viewport[1],
+        width: viewport[2],
+        height: viewport[3],
+    }
+}
+
+/// Safe owner of a MuJoCo OpenGL render context.
+pub struct RenderContext {
+    context: Box<mjrContext>,
+}
+
+impl RenderContext {
+    /// Create a render context for `model` using the current OpenGL context.
+    pub fn new(model: &MujocoModel) -> Result<Self, String> {
+        // SAFETY: `mjrContext` is POD and `mjr_defaultContext` initializes it.
+        let mut context: Box<mjrContext> =
+            Box::new(unsafe { std::mem::zeroed() });
+        // SAFETY: an OpenGL context is current on this thread; `model` and
+        // `context` are valid.
+        unsafe {
+            mjr_defaultContext(&mut *context);
+            mjr_makeContext(model.raw, &mut *context, FONT_SCALE_150);
+        }
+        if context.glInitialized == 0 {
+            return Err(
+                "MuJoCo render context did not initialize OpenGL".to_owned()
+            );
+        }
+        Ok(Self { context })
+    }
+
+    /// Resize the offscreen color/depth buffers.
+    pub fn resize_offscreen(
+        &mut self,
+        width: usize,
+        height: usize,
+    ) -> Result<(), String> {
+        if width == 0 || height == 0 {
+            return Err("offscreen size must be non-zero".to_owned());
+        }
+        let width = i32::try_from(width)
+            .map_err(|_| "offscreen width is too large".to_owned())?;
+        let height = i32::try_from(height)
+            .map_err(|_| "offscreen height is too large".to_owned())?;
+        // SAFETY: `self.context` was created by `mjr_makeContext` and the
+        // dimensions are positive.
+        unsafe {
+            mjr_resizeOffscreen(width, height, &mut *self.context);
+        }
+        Ok(())
+    }
+
+    /// Select the offscreen framebuffer.
+    pub fn select_offscreen(&mut self) {
+        // SAFETY: `self.context` is valid.
+        unsafe {
+            mjr_setBuffer(FRAMEBUFFER_OFFSCREEN, &mut *self.context);
+        }
+    }
+
+    /// Select the window framebuffer.
+    pub fn select_window(&mut self) {
+        // SAFETY: `self.context` is valid.
+        unsafe {
+            mjr_setBuffer(FRAMEBUFFER_WINDOW, &mut *self.context);
+        }
+    }
+
+    /// Clear any pending OpenGL error flags before rendering.
+    fn clear_gl_errors() {
+        // SAFETY: `mjr_getError` is a pure wrapper around `glGetError`.
+        unsafe { while mjr_getError() != 0 {} }
+    }
+
+    /// Render `scene` to the selected framebuffer and finish GL commands.
+    pub fn render(&mut self, viewport: [i32; 4], scene: &mut RenderScene) {
+        if viewport[2] <= 0 || viewport[3] <= 0 {
+            return;
+        }
+        Self::clear_gl_errors();
+        let rect = mjr_rect(viewport);
+        // SAFETY: the context, scene, and viewport are valid; an OpenGL
+        // context must be current on the calling thread.
+        unsafe {
+            mjr_render(rect, &mut scene.scene, &*self.context);
+            mjr_finish();
+        }
+    }
+
+    /// Read RGB8 pixels from the current framebuffer (bottom-up rows).
+    pub fn read_pixels(&self, viewport: [i32; 4]) -> Result<Vec<u8>, String> {
+        if viewport[2] <= 0 || viewport[3] <= 0 {
+            return Err("readback viewport must be positive".to_owned());
+        }
+        let width = viewport[2] as usize;
+        let height = viewport[3] as usize;
+        let mut rgb = vec![0_u8; width * height * 3];
+        let rect = mjr_rect(viewport);
+        // SAFETY: `rgb` has room for the viewport and `self.context` is valid.
+        unsafe {
+            mjr_readPixels(
+                rgb.as_mut_ptr(),
+                std::ptr::null_mut(),
+                rect,
+                &*self.context,
+            );
+            mjr_finish();
+        }
+        let error = unsafe { mjr_getError() };
+        if error != 0 {
+            return Err(format!(
+                "OpenGL error 0x{error:04x} while reading rendered pixels"
+            ));
+        }
+        Ok(rgb)
+    }
+}
+
+impl Drop for RenderContext {
+    fn drop(&mut self) {
+        // SAFETY: `self.context` was initialized by `mjr_makeContext` and is
+        // not used after this drop. The caller must have its GL context
+        // current when dropping.
+        unsafe { mjr_freeContext(&mut *self.context) };
+    }
+}
+
+const EGL_PLATFORM_SURFACELESS_MESA: u32 = 0x31DD;
+
+fn load_egl() -> Result<(libloading::Library, egl::Egl), String> {
+    let mut failures = Vec::new();
+    for name in ["libEGL.so.1", "libEGL.so"] {
+        // SAFETY: loading a system library and symbol pointers; the library is
+        // returned and kept alive alongside the function table.
+        let library = match unsafe { libloading::Library::new(name) } {
+            Ok(library) => library,
+            Err(error) => {
+                failures.push(format!("{name}: {error}"));
+                continue;
+            }
+        };
+        let get_proc = unsafe {
+            library
+                .get::<
+                    unsafe extern "system" fn(*const c_void) -> *const c_void,
+                >(b"eglGetProcAddress\0")
+                .ok()
+                .map(|symbol| *symbol)
+        };
+        let table = egl::Egl::load_with(|symbol| {
+            let c_name = format!("{symbol}\0");
+            // SAFETY: `library` is alive for the duration of this loop and
+            // the requested symbol string is NUL-terminated.
+            if let Ok(symbol_ptr) =
+                unsafe { library.get::<*const c_void>(c_name.as_bytes()) }
+            {
+                return *symbol_ptr;
+            }
+            match get_proc {
+                Some(function) => unsafe {
+                    function(symbol.as_ptr().cast::<c_void>())
+                },
+                None => std::ptr::null(),
+            }
+        });
+        return Ok((library, table));
+    }
+    Err(format!("failed to load EGL ({})", failures.join("; ")))
+}
+
+/// Surfaceless EGL OpenGL context for headless offscreen rendering.
+///
+/// Mesa's `EGL_PLATFORM_SURFACELESS_MESA` works on servers without X11 or
+/// Wayland. If the surfaceless-context extension is unavailable, a 1x1 pbuffer
+/// is created as a fallback.
+pub struct SurfacelessEglContext {
+    _library: libloading::Library,
+    egl: egl::Egl,
+    display: egl::types::EGLDisplay,
+    context: egl::types::EGLContext,
+    surface: egl::types::EGLSurface,
+}
+
+impl SurfacelessEglContext {
+    /// Create and make current a surfaceless OpenGL 3.3 compatibility context.
+    pub fn new() -> Result<Self, String> {
+        let (library, egl) = load_egl()?;
+        let display = if egl.GetPlatformDisplay.is_loaded() {
+            // SAFETY: EGL 1.5 platform display query with the Mesa
+            // surfaceless platform and no attributes.
+            unsafe {
+                egl.GetPlatformDisplay(
+                    EGL_PLATFORM_SURFACELESS_MESA,
+                    std::ptr::null_mut(),
+                    std::ptr::null(),
+                )
+            }
+        } else if egl.GetPlatformDisplayEXT.is_loaded() {
+            // SAFETY: extension equivalent of the 1.5 query above.
+            unsafe {
+                egl.GetPlatformDisplayEXT(
+                    EGL_PLATFORM_SURFACELESS_MESA,
+                    std::ptr::null_mut(),
+                    std::ptr::null(),
+                )
+            }
+        } else {
+            return Err(
+                "EGL does not expose eglGetPlatformDisplay; cannot create a \
+                 surfaceless context"
+                    .to_owned(),
+            );
+        };
+        if display.is_null() {
+            return Err(format!(
+                "eglGetPlatformDisplay(SURFACELESS) failed (0x{:04x})",
+                unsafe { egl.GetError() }
+            ));
+        }
+        let mut major = 0;
+        let mut minor = 0;
+        // SAFETY: `display` was returned by EGL and is valid.
+        if unsafe { egl.Initialize(display, &mut major, &mut minor) } == 0 {
+            return Err(format!("eglInitialize failed (0x{:04x})", unsafe {
+                egl.GetError()
+            }));
+        }
+        // SAFETY: EGL display is initialized; bind the desktop OpenGL API.
+        if unsafe { egl.BindAPI(egl::OPENGL_API) } == 0 {
+            return Err(format!(
+                "eglBindAPI(OpenGL) failed (0x{:04x})",
+                unsafe { egl.GetError() }
+            ));
+        }
+        let config_attributes = [
+            egl::SURFACE_TYPE as i32,
+            egl::PBUFFER_BIT as i32,
+            egl::RENDERABLE_TYPE as i32,
+            egl::OPENGL_BIT as i32,
+            egl::RED_SIZE as i32,
+            8,
+            egl::GREEN_SIZE as i32,
+            8,
+            egl::BLUE_SIZE as i32,
+            8,
+            egl::ALPHA_SIZE as i32,
+            8,
+            egl::DEPTH_SIZE as i32,
+            24,
+            egl::STENCIL_SIZE as i32,
+            8,
+            egl::NONE as i32,
+        ];
+        let mut config = std::ptr::null();
+        let mut config_count = 0;
+        // SAFETY: attribute list is NUL-terminated and output pointers valid.
+        let chosen = unsafe {
+            egl.ChooseConfig(
+                display,
+                config_attributes.as_ptr(),
+                &mut config,
+                1,
+                &mut config_count,
+            )
+        };
+        if chosen == 0 || config_count == 0 {
+            return Err(format!("eglChooseConfig failed (0x{:04x})", unsafe {
+                egl.GetError()
+            }));
+        }
+        let context_attributes = [
+            egl::CONTEXT_MAJOR_VERSION as i32,
+            3,
+            egl::CONTEXT_MINOR_VERSION as i32,
+            3,
+            egl::CONTEXT_OPENGL_PROFILE_MASK as i32,
+            egl::CONTEXT_OPENGL_COMPATIBILITY_PROFILE_BIT as i32,
+            egl::NONE as i32,
+        ];
+        // SAFETY: display/config are valid and the context attribute list is
+        // NUL-terminated.
+        let mut context = unsafe {
+            egl.CreateContext(
+                display,
+                config,
+                egl::NO_CONTEXT,
+                context_attributes.as_ptr(),
+            )
+        };
+        if context.is_null() {
+            // Fallback to a driver-default OpenGL context if 3.3 compatibility
+            // was rejected.
+            let default_attributes = [egl::NONE as i32];
+            // SAFETY: same as above with a minimal attribute list.
+            context = unsafe {
+                egl.CreateContext(
+                    display,
+                    config,
+                    egl::NO_CONTEXT,
+                    default_attributes.as_ptr(),
+                )
+            };
+        }
+        if context.is_null() {
+            return Err(format!(
+                "eglCreateContext failed (0x{:04x})",
+                unsafe { egl.GetError() }
+            ));
+        }
+        let mut egl_context = Self {
+            _library: library,
+            egl,
+            display,
+            context,
+            surface: egl::NO_SURFACE,
+        };
+        if let Err(error) = egl_context.make_current() {
+            // Fallback: attach a 1x1 pbuffer instead of a surfaceless context.
+            let surface_attributes = [
+                egl::WIDTH as i32,
+                1,
+                egl::HEIGHT as i32,
+                1,
+                egl::NONE as i32,
+            ];
+            // SAFETY: display and config are valid; attributes are terminated.
+            let surface = unsafe {
+                egl_context.egl.CreatePbufferSurface(
+                    egl_context.display,
+                    config,
+                    surface_attributes.as_ptr(),
+                )
+            };
+            if surface.is_null() {
+                return Err(format!(
+                    "{error}; 1x1 pbuffer fallback failed (0x{:04x})",
+                    unsafe { egl_context.egl.GetError() }
+                ));
+            }
+            egl_context.surface = surface;
+            egl_context.make_current()?;
+        }
+        Ok(egl_context)
+    }
+
+    /// Make this context current on the calling thread.
+    pub fn make_current(&self) -> Result<(), String> {
+        let surface = if self.surface.is_null() {
+            egl::NO_SURFACE
+        } else {
+            self.surface
+        };
+        // SAFETY: display and context are owned and valid; `surface` is either
+        // no surface (with EGL_KHR_surfaceless_context) or our pbuffer.
+        let ok = unsafe {
+            self.egl
+                .MakeCurrent(self.display, surface, surface, self.context)
+        };
+        if ok == 0 {
+            return Err(format!("eglMakeCurrent failed (0x{:04x})", unsafe {
+                self.egl.GetError()
+            }));
+        }
+        Ok(())
+    }
+}
+
+impl Drop for SurfacelessEglContext {
+    fn drop(&mut self) {
+        // SAFETY: all handles are owned by this context and valid.
+        unsafe {
+            let _ = self.egl.MakeCurrent(
+                self.display,
+                egl::NO_SURFACE,
+                egl::NO_SURFACE,
+                egl::NO_CONTEXT,
+            );
+            if !self.context.is_null() {
+                let _ = self.egl.DestroyContext(self.display, self.context);
+            }
+            if !self.surface.is_null() {
+                let _ = self.egl.DestroySurface(self.display, self.surface);
+            }
+            if !self.display.is_null() {
+                let _ = self.egl.Terminate(self.display);
+            }
+        }
+    }
+}
+
+/// Create a glutin OpenGL context, keeping the unsafe call inside FFI.
+pub fn create_glutin_context(
+    display: &GlutinDisplay,
+    config: &GlutinConfig,
+    raw_window_handle: Option<RawWindowHandle>,
+) -> Result<NotCurrentContext, String> {
+    let attributes = ContextAttributesBuilder::new()
+        .with_profile(glutin::context::GlProfile::Compatibility)
+        .with_context_api(glutin::context::ContextApi::OpenGl(Some(
+            glutin::context::Version::new(3, 3),
+        )))
+        .build(raw_window_handle);
+    // SAFETY: the display and config are live glutin objects and the raw
+    // window handle, when supplied, belongs to a live window.
+    unsafe { display.create_context(config, &attributes) }
+        .map_err(|error| format!("creating OpenGL context: {error}"))
+}
+
+/// Create a glutin window surface, keeping the unsafe call inside FFI.
+pub fn create_glutin_window_surface(
+    display: &GlutinDisplay,
+    config: &GlutinConfig,
+    attributes: SurfaceAttributes<WindowSurface>,
+) -> Result<GlutinSurface<WindowSurface>, String> {
+    // SAFETY: the display/config are live and `attributes` were built for a
+    // live window.
+    unsafe { display.create_window_surface(config, &attributes) }
+        .map_err(|error| format!("creating window surface: {error}"))
 }
 
 fn count(value: mjtSize) -> usize {

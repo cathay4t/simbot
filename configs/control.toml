@@ -1,5 +1,6 @@
 # simbot control and safety configuration skeleton.
-# Gains and limits are placeholders pending M4/M5 calibration.
+# Gains and limits are placeholders pending M4/M5 calibration. The M2 robot
+# model uses joint-specific actuator force ranges up to 60 Nm at the shoulders.
 
 [gains]
 joint_kp = 80.0
@@ -9,7 +10,7 @@ impedance_damping = 20.0
 
 [limits]
 max_joint_velocity_rad_s = 2.0
-max_actuator_torque_nm = 20.0
+max_actuator_torque_nm = 60.0
 max_action_rate_rad_s = 10.0
 
 [safety]

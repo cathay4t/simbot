@@ -1,7 +1,9 @@
 //! Safe MuJoCo world loading, stepping, and physical state extraction.
 
 use std::{
+    collections::BTreeSet,
     path::{Path, PathBuf},
+    sync::Arc,
     time::SystemTime,
 };
 
@@ -9,12 +11,13 @@ use thiserror::Error;
 
 use crate::{
     ffi::{
-        ContactSample, INTEGRATOR_DISCRETE, JOINT_BALL, JOINT_FREE,
-        JOINT_HINGE, MujocoData, MujocoModel,
+        BIAS_AFFINE, ContactSample, INTEGRATOR_DISCRETE, JOINT_BALL,
+        JOINT_FREE, JOINT_HINGE, MujocoData, MujocoModel, MujocoSnapshot,
     },
     rng::DeterministicRng,
     state::{
-        ContactMetrics, ContactSummary, CubeState, HingeAngle, StateSnapshot,
+        ContactMetrics, ContactSummary, CubeState, HingeAngle, JointState,
+        RobotState, StateSnapshot,
     },
 };
 
@@ -125,7 +128,7 @@ impl CubeLayout {
 /// One loaded MuJoCo world, owned by a single thread.
 pub struct World {
     scene_path: PathBuf,
-    model: MujocoModel,
+    model: Arc<MujocoModel>,
     data: MujocoData,
     cube: CubeLayout,
     seed: u64,
@@ -152,11 +155,16 @@ impl World {
         seed: u64,
     ) -> Result<Self, WorldError> {
         let scene_path = scene_path.as_ref().to_path_buf();
-        let model =
-            MujocoModel::load_xml(&scene_path).map_err(WorldError::Load)?;
+        let model = Arc::new(
+            MujocoModel::load_xml(&scene_path).map_err(WorldError::Load)?,
+        );
         let cube = CubeLayout::detect(&model)?;
         let mut data = MujocoData::new(&model).map_err(WorldError::Data)?;
-        data.reset(&model);
+        if let Some(home) = model.find_keyframe("home") {
+            data.reset_keyframe(&model, home);
+        } else {
+            data.reset(&model);
+        }
         Ok(Self {
             scene_path,
             model,
@@ -195,7 +203,12 @@ impl World {
 
     /// Read-only access to the compiled MuJoCo model.
     pub fn model(&self) -> &MujocoModel {
-        &self.model
+        self.model.as_ref()
+    }
+
+    /// Clone the immutable shared model handle.
+    pub fn model_arc(&self) -> Arc<MujocoModel> {
+        Arc::clone(&self.model)
     }
 
     /// Read-only access to the MuJoCo data buffer.
@@ -235,9 +248,19 @@ impl World {
 
     /// Reset simulation state, sequence, and deterministic RNG.
     pub fn reset(&mut self) {
-        self.data.reset(&self.model);
+        if let Some(home) = self.model.find_keyframe("home") {
+            self.data.reset_keyframe(&self.model, home);
+        } else {
+            self.data.reset(&self.model);
+        }
         self.sequence = 0;
         self.rng = DeterministicRng::new(self.seed);
+    }
+
+    /// Home configuration from the `home` keyframe, when present.
+    pub fn home_qpos(&self) -> Option<Vec<f64>> {
+        let key = self.model.find_keyframe("home")?;
+        self.model.keyframe_qpos(key)
     }
 
     /// Advance one physics step.
@@ -292,6 +315,140 @@ impl World {
     /// Current actuator controls.
     pub fn controls(&self) -> &[f64] {
         self.data.ctrl(&self.model)
+    }
+
+    /// True when the loaded scene contains the simbot robot.
+    pub fn robot_present(&self) -> bool {
+        self.model.find_body("robot_base").is_some()
+    }
+
+    /// Set every position actuator to its joint's reference (home) angle.
+    ///
+    /// This writes actuator controls only; it never writes `qpos` or `qvel`.
+    pub fn apply_home_controls(&mut self) {
+        let home = self.home_qpos();
+        let qpos0 = if home.is_none() {
+            Some(self.model.qpos0())
+        } else {
+            None
+        };
+        for actuator in 0..self.model.nu() {
+            if self.model.actuator_biastype(actuator) != Some(BIAS_AFFINE) {
+                continue;
+            }
+            let Some(joint) = self.model.actuator_joint(actuator) else {
+                continue;
+            };
+            let Some(qpos_adr) = self.model.joint_qposadr(joint) else {
+                continue;
+            };
+            let target = home
+                .as_ref()
+                .and_then(|qpos| qpos.get(qpos_adr).copied())
+                .or_else(|| {
+                    qpos0.as_ref().and_then(|qpos| qpos.get(qpos_adr).copied())
+                })
+                .unwrap_or(0.0);
+            self.data.set_ctrl(&self.model, actuator, target);
+        }
+    }
+
+    /// Hold the arms and hands at home while commanding a neck pose.
+    pub fn set_neck_target(
+        &mut self,
+        pan_rad: f64,
+        tilt_rad: f64,
+    ) -> Result<(), WorldError> {
+        self.apply_home_controls();
+        self.set_actuator("neck_pan", pan_rad)?;
+        self.set_actuator("neck_tilt", tilt_rad)?;
+        Ok(())
+    }
+
+    /// Measured `(pan, tilt)` neck angles in radians.
+    pub fn neck_pose(&self) -> Option<(f64, f64)> {
+        let pan = self.model.find_joint("neck_pan")?;
+        let tilt = self.model.find_joint("neck_tilt")?;
+        Some((
+            self.data.joint_position(&self.model, pan)?,
+            self.data.joint_position(&self.model, tilt)?,
+        ))
+    }
+
+    /// Current scalar position and velocity of a named joint.
+    pub fn joint_state(&self, name: &str) -> Option<JointState> {
+        let joint = self.model.find_joint(name)?;
+        Some(JointState {
+            joint_id: joint,
+            name: name.to_owned(),
+            position_rad: self.data.joint_position(&self.model, joint)?,
+            velocity_rad_s: self.data.joint_velocity(&self.model, joint)?,
+        })
+    }
+
+    /// Copy the current model/data into an owned snapshot for off-thread
+    /// rendering.
+    pub fn render_snapshot(&self) -> Result<MujocoSnapshot, WorldError> {
+        MujocoSnapshot::new(Arc::clone(&self.model), &self.data)
+            .map_err(WorldError::Data)
+    }
+
+    fn is_robot_body_id(&self, body: usize) -> bool {
+        self.model
+            .find_body("robot_base")
+            .is_some_and(|root| body_is_descendant(&self.model, body, root))
+    }
+
+    /// Scalar hinge joints belonging to the robot subtree.
+    pub fn robot_joint_ids(&self) -> Vec<usize> {
+        (0..self.model.njnt())
+            .filter(|&joint| {
+                self.model.joint_type(joint) == Some(JOINT_HINGE)
+                    && self
+                        .model
+                        .joint_bodyid(joint)
+                        .is_some_and(|body| self.is_robot_body_id(body))
+            })
+            .collect()
+    }
+
+    fn robot_joint_states(&self) -> Option<RobotState> {
+        if !self.robot_present() {
+            return None;
+        }
+        let mut joints = Vec::new();
+        let mut neck_pan_rad = None;
+        let mut neck_tilt_rad = None;
+        for joint in self.robot_joint_ids() {
+            let name = self
+                .model
+                .joint_name(joint)
+                .unwrap_or_else(|| format!("joint_{joint}"));
+            let position_rad = self
+                .data
+                .joint_position(&self.model, joint)
+                .unwrap_or(f64::NAN);
+            let velocity_rad_s = self
+                .data
+                .joint_velocity(&self.model, joint)
+                .unwrap_or(f64::NAN);
+            if name == "neck_pan" {
+                neck_pan_rad = Some(position_rad);
+            } else if name == "neck_tilt" {
+                neck_tilt_rad = Some(position_rad);
+            }
+            joints.push(JointState {
+                joint_id: joint,
+                name,
+                position_rad,
+                velocity_rad_s,
+            });
+        }
+        Some(RobotState {
+            joints,
+            neck_pan_rad,
+            neck_tilt_rad,
+        })
     }
 
     /// True when all physical state arrays contain only finite values.
@@ -399,10 +556,19 @@ impl World {
             }
         }
 
+        let robot = self.robot_joint_states();
+        if let Some(robot) = &robot {
+            finite &= robot.joints.iter().all(|joint| {
+                joint.position_rad.is_finite()
+                    && joint.velocity_rad_s.is_finite()
+            });
+        }
+
         StateSnapshot {
             sequence: self.sequence,
             sim_time: data.time(),
             cube,
+            robot,
             contacts,
             total_contacts: raw_contacts.len(),
             active_contacts,
@@ -605,46 +771,90 @@ impl World {
         max_angle
     }
 
-    /// Check that the cube/table no-cheat structural invariants hold for this
-    /// world.
+    /// Check that the cube/table/robot no-cheat structural invariants hold for
+    /// this world.
     pub fn audit_runtime_scene(&self) -> SceneAudit {
         let model = &self.model;
-        let cube_bodies: std::collections::BTreeSet<usize> =
+        let cube_bodies: BTreeSet<usize> =
             self.cube.cube_bodies.iter().copied().collect();
+        let robot_root = model.find_body("robot_base");
+        let is_robot = |body: usize| {
+            robot_root.is_some_and(|root| body_is_descendant(model, body, root))
+        };
+
         let mut non_cube_jointed_bodies = 0usize;
+        let mut robot_bodies = 0usize;
+        let mut robot_jointed_bodies = 0usize;
+        let mut table_bodies = Vec::new();
         for body in 1..model.nbody() {
-            if !cube_bodies.contains(&body)
-                && model.body_jntnum(body).unwrap_or(0) > 0
-            {
-                non_cube_jointed_bodies += 1;
+            if cube_bodies.contains(&body) {
+                continue;
+            }
+            let jointed = model.body_jntnum(body).unwrap_or(0) > 0;
+            if is_robot(body) {
+                robot_bodies += 1;
+                if jointed {
+                    robot_jointed_bodies += 1;
+                }
+            } else {
+                if jointed {
+                    non_cube_jointed_bodies += 1;
+                }
+                if let Some(name) = model.body_name(body) {
+                    table_bodies.push(name);
+                }
             }
         }
+
         let free_joint_type = model.joint_type(self.cube.free_joint);
         let center_hinges = self.cube.center_hinges.len();
         let ball_joints = self.cube.ball_joints.len();
         let cubelets = self.cube.cubelet_bodies.len();
-        let table_bodies: Vec<String> = (1..model.nbody())
-            .filter(|body| !cube_bodies.contains(body))
-            .filter_map(|body| model.body_name(body))
-            .collect();
-        let cube_actuators = (0..model.nactuator())
-            .filter(|&actuator| {
-                model
-                    .actuator_joint(actuator)
-                    .and_then(|joint| model.joint_bodyid(joint))
-                    .is_some_and(|body| cube_bodies.contains(&body))
-            })
-            .count();
+
+        let mut cube_actuators = 0usize;
+        let mut robot_actuators = 0usize;
+        let mut environment_actuators = 0usize;
+        for actuator in 0..model.nactuator() {
+            let body = model
+                .actuator_joint(actuator)
+                .and_then(|joint| model.joint_bodyid(joint));
+            if let Some(body) = body {
+                if cube_bodies.contains(&body) {
+                    cube_actuators += 1;
+                } else if is_robot(body) {
+                    robot_actuators += 1;
+                } else {
+                    environment_actuators += 1;
+                }
+            } else {
+                environment_actuators += 1;
+            }
+        }
+
+        let mut cube_excludes = 0usize;
+        for exclude in 0..model.nexclude() {
+            if let Some((first, second)) = model.exclude_body_pair(exclude)
+                && cube_bodies.contains(&first)
+                && cube_bodies.contains(&second)
+            {
+                cube_excludes += 1;
+            }
+        }
 
         SceneAudit {
             actuators: model.nactuator(),
             controls: model.nu(),
             cube_actuators,
+            robot_actuators,
+            environment_actuators,
             free_joint_present: free_joint_type == Some(JOINT_FREE),
             cubelets,
             center_hinges,
             ball_joints,
+            cube_excludes,
             non_cube_jointed_bodies,
+            robot_bodies,
+            robot_jointed_bodies,
             table_bodies,
             timestep_s: model.timestep(),
             integrator: model.integrator(),
@@ -656,12 +866,16 @@ impl World {
 /// Structural no-cheat audit of a runtime scene.
 #[derive(Debug, Clone, PartialEq)]
 pub struct SceneAudit {
-    /// Total model actuators (must be 0 for runtime scenes).
+    /// Total model actuators.
     pub actuators: usize,
-    /// Total scalar controls (must be 0 for runtime scenes).
+    /// Total scalar controls.
     pub controls: usize,
     /// Actuators attached to cube joints (must always be 0).
     pub cube_actuators: usize,
+    /// Actuators attached to robot joints (allowed).
+    pub robot_actuators: usize,
+    /// Actuators attached to passive environment bodies or unattached.
+    pub environment_actuators: usize,
     /// Whether the cube core has a free joint.
     pub free_joint_present: bool,
     /// Number of cubelet bodies.
@@ -670,9 +884,15 @@ pub struct SceneAudit {
     pub center_hinges: usize,
     /// Number of edge/corner ball joints.
     pub ball_joints: usize,
-    /// Number of non-cube bodies that carry joints.
+    /// Number of explicit cube-cube body-pair excludes (12 official pairs).
+    pub cube_excludes: usize,
+    /// Number of non-cube, non-robot bodies that carry joints.
     pub non_cube_jointed_bodies: usize,
-    /// Names of bodies outside the cube (table/floor, etc.).
+    /// Number of bodies in the robot subtree.
+    pub robot_bodies: usize,
+    /// Number of robot bodies that carry joints.
+    pub robot_jointed_bodies: usize,
+    /// Names of bodies outside the cube and robot (table/floor, etc.).
     pub table_bodies: Vec<String>,
     /// Physics timestep.
     pub timestep_s: f64,
@@ -688,19 +908,222 @@ impl SceneAudit {
         self.cube_actuators == 0
     }
 
-    /// True when the scene satisfies the M1 runtime no-cheat contract.
+    /// True when the passive environment (table/floor) has no joints or
+    /// actuators.
+    pub fn environment_is_passive(&self) -> bool {
+        self.non_cube_jointed_bodies == 0 && self.environment_actuators == 0
+    }
+
+    /// True when all actuators belong to the robot (and zero in cube-only
+    /// scenes).
+    pub fn actuators_are_robot_only(&self) -> bool {
+        self.actuators == self.robot_actuators
+    }
+
+    /// True when the scene satisfies the M1/M2 runtime no-cheat contract.
     pub fn passes_runtime_contract(&self) -> bool {
-        self.actuators == 0
-            && self.controls == 0
-            && self.cube_actuators == 0
+        self.cube_actuators == 0
+            && self.environment_actuators == 0
+            && self.actuators == self.robot_actuators
             && self.free_joint_present
             && self.cubelets == 26
             && self.center_hinges == 6
             && self.ball_joints == 20
+            && self.cube_excludes == 12
             && self.non_cube_jointed_bodies == 0
             && (self.timestep_s - 0.002).abs() < 1e-12
             && self.integrator == INTEGRATOR_DISCRETE
             && self.cone == crate::ffi::CONE_ELLIPTIC
+    }
+}
+
+/// One robot camera reported by topology inspection.
+#[derive(Debug, Clone, PartialEq)]
+pub struct CameraInfo {
+    /// Camera id.
+    pub id: usize,
+    /// Camera name.
+    pub name: String,
+    /// Body the camera is attached to.
+    pub body: String,
+    /// Vertical field of view (degrees).
+    pub fovy_deg: f64,
+    /// Horizontal field of view at the 640x480 capture aspect (degrees).
+    pub horizontal_fov_deg: f64,
+    /// Camera world position at the current state (m).
+    pub position_m: [f64; 3],
+}
+
+/// Robot morphology discovered from a loaded runtime scene.
+#[derive(Debug, Clone, PartialEq)]
+pub struct RobotTopology {
+    /// Number of arm subtrees found.
+    pub arms: usize,
+    /// DoF count for each arm (excluding the hand).
+    pub arm_dofs: Vec<usize>,
+    /// Number of hand subtrees found.
+    pub hands: usize,
+    /// DoF count for each hand.
+    pub hand_dofs: Vec<usize>,
+    /// Number of articulated digits (fingers + thumb) per hand.
+    pub digits_per_hand: Vec<usize>,
+    /// Number of neck/head joints.
+    pub neck_dofs: usize,
+    /// All cameras in the scene.
+    pub cameras: Vec<CameraInfo>,
+    /// Stereo baseline between the two eyes (m).
+    pub camera_baseline_m: f64,
+}
+
+impl RobotTopology {
+    /// True when the robot satisfies the M2 morphology contract.
+    pub fn passes_m2_contract(&self) -> bool {
+        let camera_names: BTreeSet<&str> = self
+            .cameras
+            .iter()
+            .map(|camera| camera.name.as_str())
+            .collect();
+        let expected_cameras: BTreeSet<&str> =
+            crate::robot_spec::CAPTURE_CAMERAS.into_iter().collect();
+        self.arms == 2
+            && self.arm_dofs.len() == 2
+            && self
+                .arm_dofs
+                .iter()
+                .all(|&dofs| dofs == crate::robot_spec::ARM_DOFS)
+            && self.hands == 2
+            && self.hand_dofs.len() == 2
+            && self.hand_dofs.iter().all(|&dofs| {
+                (crate::robot_spec::HAND_DOFS_MIN
+                    ..=crate::robot_spec::HAND_DOFS_MAX)
+                    .contains(&dofs)
+            })
+            && self
+                .digits_per_hand
+                .iter()
+                .all(|&digits| digits == crate::robot_spec::DIGITS_PER_HAND)
+            && self.neck_dofs == 2
+            && self.cameras.len() == 2
+            && camera_names == expected_cameras
+            && self.cameras.iter().all(|camera| {
+                camera.body == "head"
+                    && (crate::robot_spec::MIN_HFOV_DEG
+                        ..=crate::robot_spec::MAX_HFOV_DEG)
+                        .contains(&camera.horizontal_fov_deg)
+            })
+            && (self.camera_baseline_m - crate::robot_spec::EYE_BASELINE_M)
+                .abs()
+                <= 0.005
+    }
+}
+
+impl World {
+    /// Inspect the robot morphology, or return `None` for a cube-only scene.
+    pub fn robot_topology(&self) -> Option<RobotTopology> {
+        let model = &self.model;
+        model.find_body("robot_base")?;
+
+        let arm_roots = [
+            model.find_body("left_arm_shoulder_yaw"),
+            model.find_body("right_arm_shoulder_yaw"),
+        ];
+        let hand_roots =
+            [model.find_body("left_hand"), model.find_body("right_hand")];
+        let mut arm_dofs = Vec::new();
+        for (index, arm_root) in arm_roots.iter().enumerate() {
+            let Some(arm_root) = arm_root else {
+                continue;
+            };
+            let hand_root = hand_roots[index];
+            let dofs = (0..model.njnt())
+                .filter(|&joint| {
+                    model.joint_type(joint) == Some(JOINT_HINGE)
+                        && model.joint_bodyid(joint).is_some_and(|body| {
+                            body_is_descendant(model, body, *arm_root)
+                                && !hand_root.is_some_and(|hand| {
+                                    body_is_descendant(model, body, hand)
+                                })
+                        })
+                })
+                .count();
+            arm_dofs.push(dofs);
+        }
+
+        let mut hand_dofs = Vec::new();
+        let mut digits_per_hand = Vec::new();
+        for hand_root in hand_roots.into_iter().flatten() {
+            let dofs = (0..model.njnt())
+                .filter(|&joint| {
+                    model.joint_type(joint) == Some(JOINT_HINGE)
+                        && model.joint_bodyid(joint).is_some_and(|body| {
+                            body_is_descendant(model, body, hand_root)
+                        })
+                })
+                .count();
+            hand_dofs.push(dofs);
+            let digits = (1..model.nbody())
+                .filter(|&body| {
+                    model.body_parent(body) == Some(hand_root)
+                        && model.body_jntnum(body).unwrap_or(0) > 0
+                })
+                .count();
+            digits_per_hand.push(digits);
+        }
+
+        let neck_root = model.find_body("neck_pan");
+        let neck_dofs = (0..model.njnt())
+            .filter(|&joint| {
+                model.joint_type(joint) == Some(JOINT_HINGE)
+                    && neck_root.is_some_and(|root| {
+                        model.joint_bodyid(joint).is_some_and(|body| {
+                            body_is_descendant(model, body, root)
+                        })
+                    })
+            })
+            .count();
+
+        let aspect = crate::robot_spec::CAPTURE_WIDTH as f64
+            / crate::robot_spec::CAPTURE_HEIGHT as f64;
+        let mut cameras = Vec::with_capacity(model.ncam());
+        for id in 0..model.ncam() {
+            let fovy_deg = model.camera_fovy_deg(id).unwrap_or(f64::NAN);
+            let horizontal_fov_deg = 2.0
+                * ((fovy_deg * 0.5 * std::f64::consts::PI / 180.0).tan()
+                    * aspect)
+                    .atan()
+                    .to_degrees();
+            cameras.push(CameraInfo {
+                id,
+                name: model.camera_name(id).unwrap_or_default(),
+                body: model
+                    .camera_bodyid(id)
+                    .and_then(|body| model.body_name(body))
+                    .unwrap_or_default(),
+                fovy_deg,
+                horizontal_fov_deg,
+                position_m: self
+                    .data
+                    .camera_position(model, id)
+                    .unwrap_or([f64::NAN; 3]),
+            });
+        }
+        let camera_baseline_m = match (cameras.first(), cameras.get(1)) {
+            (Some(left), Some(right)) => {
+                distance3(left.position_m, right.position_m)
+            }
+            _ => 0.0,
+        };
+
+        Some(RobotTopology {
+            arms: arm_dofs.len(),
+            arm_dofs,
+            hands: hand_dofs.len(),
+            hand_dofs,
+            digits_per_hand,
+            neck_dofs,
+            cameras,
+            camera_baseline_m,
+        })
     }
 }
 
@@ -766,7 +1189,267 @@ impl StabilityReport {
     }
 }
 
+/// Result of a 500 Hz robot home-pose stability run with 50 Hz control.
+#[derive(Debug, Clone, PartialEq)]
+pub struct RobotStabilityReport {
+    /// Simulation duration in seconds.
+    pub duration_s: f64,
+    /// Number of physics steps executed.
+    pub steps: usize,
+    /// Number of control updates (home targets written).
+    pub control_ticks: usize,
+    /// Maximum robot joint drift from `qpos0` over the run (rad).
+    pub max_joint_drift_rad: f64,
+    /// Robot joint drift at the end of the run (rad).
+    pub final_joint_drift_rad: f64,
+    /// Maximum robot joint speed observed (rad/s).
+    pub max_joint_velocity_rad_s: f64,
+    /// Maximum violation of a robot joint limit (rad, >= 0).
+    pub max_joint_limit_violation_rad: f64,
+    /// Number of physics steps with any active robot contact.
+    pub robot_contact_steps: usize,
+    /// Maximum simultaneous active robot contacts in one step.
+    pub max_robot_contacts: usize,
+    /// Cube position drift from start to end (m).
+    pub position_drift_m: f64,
+    /// Cube orientation drift from start to end (deg).
+    pub orientation_drift_deg: f64,
+    /// Maximum cubelet rotation relative to the core during the run (deg).
+    pub max_cubelet_rotation_deg: f64,
+    /// Maximum center hinge angle magnitude during the run (rad).
+    pub max_hinge_angle_rad: f64,
+    /// Maximum penetration over non-excluded contacts (m).
+    pub max_penetration_m: f64,
+    /// Maximum contact force magnitude (N).
+    pub max_contact_force_n: f64,
+    /// True when every checked value stayed finite.
+    pub all_finite: bool,
+    /// Wall-clock duration of the run in milliseconds.
+    pub wall_time_ms: f64,
+}
+
+impl RobotStabilityReport {
+    /// True when the robot home pose and resting cube satisfy the documented
+    /// M2 limits.
+    pub fn passes_documented_limits(&self) -> bool {
+        self.all_finite
+            && self.max_joint_drift_rad
+                <= crate::robot_limits::HOME_JOINT_DRIFT_RAD
+            && self.max_joint_limit_violation_rad
+                <= crate::robot_limits::JOINT_LIMIT_TOLERANCE_RAD
+            && self.max_robot_contacts == 0
+            && self.position_drift_m
+                <= crate::stability_limits::POSITION_DRIFT_M
+            && self.orientation_drift_deg
+                <= crate::stability_limits::ORIENTATION_DRIFT_DEG
+            && self.max_cubelet_rotation_deg
+                <= crate::stability_limits::CUBELET_ROTATION_DEG
+            && self.max_hinge_angle_rad
+                <= crate::stability_limits::HINGE_ANGLE_RAD
+            && self.max_penetration_m <= crate::stability_limits::PENETRATION_M
+            && self.max_contact_force_n
+                <= crate::robot_limits::MAX_HOME_CONTACT_FORCE_N
+    }
+}
+
+struct RobotJointSpec {
+    qpos_adr: usize,
+    dof_adr: usize,
+    qpos0: f64,
+    range: [f64; 2],
+}
+
 impl World {
+    /// Step the robot at 500 Hz while holding the home pose at `control_hz`
+    /// and collect stability metrics. No `qpos` or `qvel` writes are used.
+    pub fn run_robot_stability_check(
+        &mut self,
+        duration_s: f64,
+        control_period_steps: usize,
+    ) -> RobotStabilityReport {
+        self.reset();
+        self.apply_home_controls();
+        let control_period_steps = control_period_steps.max(1);
+        let start_wall = SystemTime::now();
+        let start_snapshot = self.snapshot();
+        let start_pos = start_snapshot.cube.position_m;
+        let start_quat = start_snapshot.cube.orientation_quat;
+        let home_qpos = self
+            .home_qpos()
+            .unwrap_or_else(|| self.data.qpos(&self.model).to_vec());
+
+        let timestep = self.model.timestep();
+        let steps = if timestep > 0.0 && duration_s > 0.0 {
+            (duration_s / timestep).round() as usize
+        } else {
+            0
+        };
+
+        let robot_joints: Vec<RobotJointSpec> = self
+            .robot_joint_ids()
+            .into_iter()
+            .filter_map(|joint| {
+                let qpos_adr = self.model.joint_qposadr(joint)?;
+                let dof_adr = self.model.joint_dofadr(joint)?;
+                let qpos0 = *home_qpos.get(qpos_adr)?;
+                let range = if self.model.joint_limited(joint).unwrap_or(false)
+                {
+                    self.model
+                        .joint_range(joint)
+                        .unwrap_or([f64::NEG_INFINITY, f64::INFINITY])
+                } else {
+                    [f64::NEG_INFINITY, f64::INFINITY]
+                };
+                Some(RobotJointSpec {
+                    qpos_adr,
+                    dof_adr,
+                    qpos0,
+                    range,
+                })
+            })
+            .collect();
+
+        let robot_geoms: Vec<bool> = (0..self.model.ngeom())
+            .map(|geom| {
+                self.model
+                    .geom_bodyid(geom)
+                    .is_some_and(|body| self.is_robot_body_id(body))
+            })
+            .collect();
+
+        let mut all_finite = start_snapshot.finite;
+        let mut control_ticks = 0usize;
+        let mut max_joint_drift_rad: f64 = 0.0;
+        let mut max_joint_velocity_rad_s: f64 = 0.0;
+        let mut max_joint_limit_violation_rad: f64 = 0.0;
+        let mut robot_contact_steps = 0usize;
+        let mut max_robot_contacts = 0usize;
+        let mut max_cubelet_rotation_deg: f64 = 0.0;
+        let mut max_hinge_angle_rad: f64 = 0.0;
+        let mut max_penetration_m: f64 = start_snapshot.max_penetration_m;
+        let mut max_contact_force_n: f64 = start_snapshot.max_contact_force_n;
+
+        for step in 0..steps {
+            if step % control_period_steps == 0 {
+                self.apply_home_controls();
+                control_ticks += 1;
+            }
+            self.step();
+            all_finite &= self.state_is_finite();
+
+            {
+                let qpos = self.data.qpos(&self.model);
+                let qvel = self.data.qvel(&self.model);
+                for joint in &robot_joints {
+                    let position = qpos[joint.qpos_adr];
+                    let velocity = qvel[joint.dof_adr];
+                    if !position.is_finite() || !velocity.is_finite() {
+                        all_finite = false;
+                        continue;
+                    }
+                    max_joint_drift_rad =
+                        max_joint_drift_rad.max((position - joint.qpos0).abs());
+                    max_joint_velocity_rad_s =
+                        max_joint_velocity_rad_s.max(velocity.abs());
+                    let violation = (joint.range[0] - position)
+                        .max(position - joint.range[1])
+                        .max(0.0);
+                    max_joint_limit_violation_rad =
+                        max_joint_limit_violation_rad.max(violation);
+                }
+            }
+
+            let contacts = self.data.contacts(&self.model);
+            let mut robot_contacts = 0usize;
+            for contact in &contacts {
+                all_finite &= contact_is_finite(contact);
+                if contact.exclude == 0 && contact.dist < 0.0 {
+                    max_penetration_m = max_penetration_m.max(-contact.dist);
+                }
+                if contact.active || contact.exclude == 0 {
+                    max_contact_force_n = max_contact_force_n
+                        .max(force_magnitude(&contact.force));
+                }
+                if contact.active && contact.exclude == 0 {
+                    let touches_robot = contact
+                        .geom1
+                        .and_then(|geom| robot_geoms.get(geom).copied())
+                        .unwrap_or(false)
+                        || contact
+                            .geom2
+                            .and_then(|geom| robot_geoms.get(geom).copied())
+                            .unwrap_or(false);
+                    if touches_robot {
+                        robot_contacts += 1;
+                    }
+                }
+            }
+            if robot_contacts > 0 {
+                robot_contact_steps += 1;
+                max_robot_contacts = max_robot_contacts.max(robot_contacts);
+            }
+
+            if step % control_period_steps == 0 {
+                let cubelet_deg = self.max_cubelet_rotation_rad().to_degrees();
+                if cubelet_deg.is_finite() {
+                    max_cubelet_rotation_deg =
+                        max_cubelet_rotation_deg.max(cubelet_deg);
+                } else {
+                    all_finite = false;
+                }
+                for hinge in self.hinge_angles_rad() {
+                    let angle = hinge.angle_rad.abs();
+                    if angle.is_finite() {
+                        max_hinge_angle_rad = max_hinge_angle_rad.max(angle);
+                    } else {
+                        all_finite = false;
+                    }
+                }
+            }
+        }
+
+        let final_snapshot = self.snapshot();
+        all_finite &= final_snapshot.finite;
+        let final_joint_drift_rad = {
+            let qpos = self.data.qpos(&self.model);
+            robot_joints
+                .iter()
+                .map(|joint| (qpos[joint.qpos_adr] - joint.qpos0).abs())
+                .fold(0.0_f64, f64::max)
+        };
+        let position_drift_m =
+            distance3(start_pos, final_snapshot.cube.position_m);
+        let orientation_drift_deg = quaternion_angle_rad(
+            start_quat,
+            final_snapshot.cube.orientation_quat,
+        )
+        .to_degrees();
+        let wall_time_ms = start_wall
+            .elapsed()
+            .map(|duration| duration.as_secs_f64() * 1000.0)
+            .unwrap_or(0.0);
+
+        RobotStabilityReport {
+            duration_s: steps as f64 * timestep,
+            steps,
+            control_ticks,
+            max_joint_drift_rad,
+            final_joint_drift_rad,
+            max_joint_velocity_rad_s,
+            max_joint_limit_violation_rad,
+            robot_contact_steps,
+            max_robot_contacts,
+            position_drift_m,
+            orientation_drift_deg,
+            max_cubelet_rotation_deg,
+            max_hinge_angle_rad,
+            max_penetration_m,
+            max_contact_force_n,
+            all_finite,
+            wall_time_ms,
+        }
+    }
+
     /// Step at the model rate for `duration_s` seconds and collect rest
     /// metrics.
     pub fn run_stability_check(&mut self, duration_s: f64) -> StabilityReport {
@@ -850,6 +1533,29 @@ impl World {
             all_finite,
             wall_time_ms,
         }
+    }
+}
+
+fn body_is_descendant(
+    model: &MujocoModel,
+    body: usize,
+    ancestor: usize,
+) -> bool {
+    let mut current = body;
+    loop {
+        if current == ancestor {
+            return true;
+        }
+        if current == 0 {
+            return false;
+        }
+        let Some(parent) = model.body_parent(current) else {
+            return false;
+        };
+        if parent == current {
+            return false;
+        }
+        current = parent;
     }
 }
 

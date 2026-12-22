@@ -305,8 +305,9 @@ friction during a solve to make a turn succeed.
   upgrade if simulation cost and licensing allow; it is not required for v1.
 - Every third-party asset must carry its license file and an entry in
   `NOTICE`. Unlicensed assets are reference-only and are not copied.
-- No Menagerie checkout is currently present on this host. M2 must vendor the
-  chosen asset or use the custom fallback; runtime must not fetch assets.
+- No Menagerie checkout was present on this host during M2. M2 therefore uses
+  the custom 7-DoF arm fallback and custom `simbot_hand_v1`; runtime never
+  fetches assets.
 
 ## 6. Cube model and truth rules
 
@@ -802,10 +803,12 @@ simbot/
       NOTICE
     robots/
       simbot/
-        upper_body.xml       # torso, neck, head, eye cameras
-        hand.xml             # five-finger hand model
-        arms/                # vendored or custom arm assets
-      LICENSE / NOTICE files
+        scene.xml            # runtime scene, home keyframe, collision filters
+        upper_body.xml       # torso, neck, head, eye cameras, actuators
+        arm_left.xml         # custom 7-DoF left arm
+        arm_right.xml        # custom 7-DoF right arm
+        hand_left.xml        # custom 15-DoF left hand (simbot_hand_v1)
+        hand_right.xml       # custom 15-DoF right hand (simbot_hand_v1)
   crates/
     simbot-sim/              # MuJoCo FFI, world, physics, state, cameras, viewer
       build.rs               # pkg-config + bindgen against MuJoCo 4.x
@@ -985,15 +988,22 @@ The full milestone files live under `docs/milestones/`. The index is
    + DeepSeek planner, a different multimodal provider, or a user-supplied
    DeepSeek multimodal endpoint. No local CV or deterministic solver will be
    added.
-2. **Arm asset.** Vendor UFactory xArm7 from Menagerie (BSD-3-Clause) or use
-   the custom 7-DoF MJCF fallback. Menagerie is not present locally today.
-3. **Hand asset.** Start with custom `simbot_hand_v1` (five fingers, 12-16 DoF)
-   or adopt Shadow Hand (24 DoF) if simulation cost and license review allow.
-4. **MuJoCo target.** Host has 4.1.0. Upgrade to 4.2.x only as a deliberate
-   version change with full regression and policy re-validation.
-5. **Key file permissions.** Recommendation is
+2. **Arm asset (resolved in M2).** No Menagerie checkout was available, so M2
+   implemented the self-contained custom 7-DoF arm fallback
+   (`assets/robots/simbot/arm_*.xml`); no third-party arm asset was vendored.
+3. **Hand asset (resolved in M2).** Implemented custom `simbot_hand_v1`
+   (five fingers, 15 DoF per hand, opposable thumb). Shadow Hand remains an
+   optional later upgrade only if simulation cost and license review allow.
+4. **MuJoCo target.** Host has 4.1.0; M2 was verified against 4.1.0. Upgrade
+   to 4.2.x only as a deliberate version change with full regression and
+   policy re-validation.
+5. **Headless rendering (resolved in M2).** Host X11/Wayland EGL is
+   unavailable in headless execution, while Mesa surfaceless EGL works. M2
+   renders eyes offscreen from copied `mjData` snapshots with a surfaceless
+   EGL context; the optional debug viewer uses winit/glutin.
+6. **Key file permissions.** Recommendation is
    `chmod 600 ~/.config/simbot_deepseek_key`.
-6. **Success targets.** M6 requires one complete physical solve. M7 initial
+7. **Success targets.** M6 requires one complete physical solve. M7 initial
    target is at least 50% on 20 random scrambles, stretch 80%, with honest
    reporting; adjust only with user agreement and evidence.
 

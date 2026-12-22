@@ -1,0 +1,205 @@
+<mujoco model="simbot upper body">
+  <!-- simbot humanoid upper body: fixed torso/pedestal, two custom 7-DoF
+       arms, two five-finger simbot_hand_v1 hands (15 DoF each), a 2-DoF
+       neck/head, and exactly two stereo eye cameras. Project-owned asset. -->
+
+  <default>
+    <default class="robot">
+      <geom contype="2" conaffinity="3" friction="0.65 0.012 0.0003"
+            solref="0.008 1.0" solimp="0.9 0.99 0.001" density="900"/>
+      <joint armature="0.01" damping="0.1" frictionloss="0.001"/>
+      <default class="robot_torso_geom">
+        <geom density="450" friction="0.65 0.012 0.0003"/>
+      </default>
+      <default class="robot_head_geom">
+        <geom density="500" friction="0.55 0.012 0.0003"/>
+      </default>
+      <default class="robot_neck_joint">
+        <joint armature="0.005" damping="0.12" frictionloss="0.002"/>
+      </default>
+      <default class="robot_arm">
+        <geom contype="2" conaffinity="3" friction="0.6 0.012 0.0003"
+              solref="0.008 1.0" solimp="0.9 0.99 0.001" density="900"/>
+        <joint armature="0.03" damping="0.7" frictionloss="0.012"/>
+        <default class="robot_arm_geom">
+          <geom friction="0.6 0.012 0.0003" density="900"/>
+        </default>
+        <default class="robot_arm_shoulder_joint">
+          <joint armature="0.08" damping="1.5" frictionloss="0.02"/>
+        </default>
+        <default class="robot_arm_elbow_joint">
+          <joint armature="0.05" damping="1.0" frictionloss="0.015"/>
+        </default>
+        <default class="robot_arm_wrist_joint">
+          <joint armature="0.015" damping="0.35" frictionloss="0.005"/>
+        </default>
+      </default>
+      <default class="robot_hand">
+        <geom contype="2" conaffinity="3" friction="0.7 0.012 0.0003"
+              solref="0.007 1.0" solimp="0.9 0.99 0.001" density="850"/>
+        <joint armature="0.001" damping="0.03" frictionloss="0.0005"/>
+        <default class="robot_palm_geom">
+          <geom density="850" friction="0.8 0.012 0.0003"/>
+        </default>
+        <default class="robot_finger_geom">
+          <geom density="850" friction="0.7 0.012 0.0003"/>
+        </default>
+        <default class="robot_fingertip_geom">
+          <geom density="1100" condim="4" friction="0.95 0.02 0.001"
+                solref="0.0055 1.0" solimp="0.9 0.995 0.0005"/>
+        </default>
+        <default class="robot_finger_mcp">
+          <joint armature="0.002" damping="0.05" frictionloss="0.001"/>
+        </default>
+        <default class="robot_finger_pip">
+          <joint armature="0.0015" damping="0.04" frictionloss="0.001"/>
+        </default>
+        <default class="robot_finger_dip">
+          <joint armature="0.001" damping="0.03" frictionloss="0.0005"/>
+        </default>
+        <default class="robot_thumb_cmc">
+          <joint armature="0.003" damping="0.06" frictionloss="0.001"/>
+        </default>
+        <default class="robot_thumb_mcp">
+          <joint armature="0.002" damping="0.05" frictionloss="0.001"/>
+        </default>
+        <default class="robot_thumb_ip">
+          <joint armature="0.0015" damping="0.04" frictionloss="0.0005"/>
+        </default>
+      </default>
+      <default class="neck_actuator">
+        <position kp="120" kv="12" forcerange="-20 20" inheritrange="1.0"/>
+      </default>
+      <default class="arm_shoulder_actuator">
+        <position kp="450" kv="35" forcerange="-60 60" inheritrange="1.0"/>
+      </default>
+      <default class="arm_elbow_actuator">
+        <position kp="350" kv="28" forcerange="-40 40" inheritrange="1.0"/>
+      </default>
+      <default class="arm_wrist_actuator">
+        <position kp="90" kv="6" forcerange="-12 12" inheritrange="1.0"/>
+      </default>
+      <default class="finger_mcp_actuator">
+        <position kp="3.0" kv="0.08" forcerange="-0.8 0.8" inheritrange="1.0"/>
+      </default>
+      <default class="finger_joint_actuator">
+        <position kp="1.2" kv="0.03" forcerange="-0.5 0.5" inheritrange="1.0"/>
+      </default>
+      <default class="thumb_opposition_actuator">
+        <position kp="3.0" kv="0.08" forcerange="-0.8 0.8" inheritrange="1.0"/>
+      </default>
+      <default class="thumb_mcp_actuator">
+        <position kp="1.2" kv="0.03" forcerange="-0.5 0.5" inheritrange="1.0"/>
+      </default>
+      <default class="thumb_ip_actuator">
+        <position kp="1.0" kv="0.025" forcerange="-0.4 0.4" inheritrange="1.0"/>
+      </default>
+    </default>
+  </default>
+
+  <asset>
+    <material name="robot_shell" rgba="0.58 0.64 0.70 1"
+              specular="0.35" shininess="0.55"/>
+    <material name="robot_joint" rgba="0.16 0.18 0.21 1"
+              specular="0.45" shininess="0.65"/>
+    <material name="robot_torso_mat" rgba="0.34 0.39 0.45 1"
+              specular="0.25" shininess="0.45"/>
+    <material name="robot_pedestal_mat" rgba="0.12 0.13 0.15 1"
+              specular="0.15" shininess="0.25"/>
+    <material name="robot_head_mat" rgba="0.66 0.70 0.74 1"
+              specular="0.35" shininess="0.55"/>
+    <material name="robot_palm" rgba="0.78 0.76 0.72 1"
+              specular="0.15" shininess="0.25"/>
+    <material name="robot_skin" rgba="0.72 0.69 0.64 1"
+              specular="0.12" shininess="0.2"/>
+    <material name="robot_rubber" rgba="0.07 0.07 0.08 1"
+              specular="0.05" shininess="0.1"/>
+  </asset>
+
+  <worldbody>
+    <body name="robot_base" pos="0 -0.430 0" childclass="robot">
+      <!-- Fixed pedestal and torso. No joint: mounted at the table edge. -->
+      <geom name="robot_pedestal" type="box" pos="0 0 -0.360" size="0.140 0.075 0.390"
+            material="robot_pedestal_mat" class="robot_torso_geom"/>
+      <geom name="robot_torso" type="box" pos="0 0 0.240" size="0.150 0.070 0.210"
+            material="robot_torso_mat" class="robot_torso_geom"/>
+      <geom name="robot_chest_plate" type="box" pos="0 0.068 0.270" size="0.105 0.010 0.115"
+            material="robot_shell" class="robot_torso_geom"/>
+      <geom name="neck_collar" type="cylinder" fromto="0 0 0.445 0 0 0.468" size="0.038"
+            material="robot_joint" class="robot_torso_geom"/>
+      <body name="neck_pan" pos="0 0 0.492" childclass="robot">
+        <joint name="neck_pan" class="robot_neck_joint" axis="0 0 1"
+               range="-1.2 1.2"/>
+        <geom name="neck_base" type="cylinder" fromto="0 0 -0.020 0 0 0.035" size="0.030"
+              material="robot_joint" class="robot_arm_geom"/>
+        <body name="neck_tilt" pos="0 0 0.070" childclass="robot">
+          <joint name="neck_tilt" class="robot_neck_joint" axis="-1 0 0"
+                 range="-0.35 1.35"/>
+          <geom name="neck_tilt_geom" type="sphere" size="0.032"
+                material="robot_joint" class="robot_arm_geom"/>
+          <body name="head" pos="0 0.020 0.050" childclass="robot">
+            <geom name="head_shell" type="sphere" pos="0 0.015 0.015" size="0.080"
+                  material="robot_head_mat" class="robot_head_geom"/>
+            <geom name="head_visor" type="box" pos="0 0.080 0.015" size="0.055 0.008 0.026"
+                  material="robot_joint" class="robot_head_geom"/>
+            <!-- Exactly two perception cameras, 65 mm baseline, 70 deg horizontal FOV at 4:3. -->
+            <camera name="eye_left" pos="-0.0325 0.100 0.020" xyaxes="1 0 0 0 0 1" fovy="55.5"/>
+            <camera name="eye_right" pos="0.0325 0.100 0.020" xyaxes="1 0 0 0 0 1" fovy="55.5"/>
+          </body>
+        </body>
+      </body>
+      <!-- Two symmetric 7-DoF arms with 15-DoF five-finger hands. -->
+      <include file="arm_left.xml"/>
+      <include file="arm_right.xml"/>
+    </body>
+  </worldbody>
+
+  <actuator>
+    <position name="neck_pan" joint="neck_pan" class="neck_actuator"/>
+    <position name="neck_tilt" joint="neck_tilt" class="neck_actuator"/>
+    <position name="left_arm_shoulder_yaw" joint="left_arm_shoulder_yaw" class="arm_shoulder_actuator"/>
+    <position name="left_arm_shoulder_pitch" joint="left_arm_shoulder_pitch" class="arm_shoulder_actuator"/>
+    <position name="left_arm_shoulder_roll" joint="left_arm_shoulder_roll" class="arm_shoulder_actuator"/>
+    <position name="left_arm_elbow" joint="left_arm_elbow" class="arm_elbow_actuator"/>
+    <position name="left_arm_forearm_roll" joint="left_arm_forearm_roll" class="arm_wrist_actuator"/>
+    <position name="left_arm_wrist_pitch" joint="left_arm_wrist_pitch" class="arm_wrist_actuator"/>
+    <position name="left_arm_wrist_roll" joint="left_arm_wrist_roll" class="arm_wrist_actuator"/>
+    <position name="right_arm_shoulder_yaw" joint="right_arm_shoulder_yaw" class="arm_shoulder_actuator"/>
+    <position name="right_arm_shoulder_pitch" joint="right_arm_shoulder_pitch" class="arm_shoulder_actuator"/>
+    <position name="right_arm_shoulder_roll" joint="right_arm_shoulder_roll" class="arm_shoulder_actuator"/>
+    <position name="right_arm_elbow" joint="right_arm_elbow" class="arm_elbow_actuator"/>
+    <position name="right_arm_forearm_roll" joint="right_arm_forearm_roll" class="arm_wrist_actuator"/>
+    <position name="right_arm_wrist_pitch" joint="right_arm_wrist_pitch" class="arm_wrist_actuator"/>
+    <position name="right_arm_wrist_roll" joint="right_arm_wrist_roll" class="arm_wrist_actuator"/>
+    <position name="left_index_mcp" joint="left_index_mcp" class="finger_mcp_actuator"/>
+    <position name="left_index_pip" joint="left_index_pip" class="finger_joint_actuator"/>
+    <position name="left_index_dip" joint="left_index_dip" class="finger_joint_actuator"/>
+    <position name="left_middle_mcp" joint="left_middle_mcp" class="finger_mcp_actuator"/>
+    <position name="left_middle_pip" joint="left_middle_pip" class="finger_joint_actuator"/>
+    <position name="left_middle_dip" joint="left_middle_dip" class="finger_joint_actuator"/>
+    <position name="left_ring_mcp" joint="left_ring_mcp" class="finger_mcp_actuator"/>
+    <position name="left_ring_pip" joint="left_ring_pip" class="finger_joint_actuator"/>
+    <position name="left_ring_dip" joint="left_ring_dip" class="finger_joint_actuator"/>
+    <position name="left_pinky_mcp" joint="left_pinky_mcp" class="finger_mcp_actuator"/>
+    <position name="left_pinky_pip" joint="left_pinky_pip" class="finger_joint_actuator"/>
+    <position name="left_pinky_dip" joint="left_pinky_dip" class="finger_joint_actuator"/>
+    <position name="left_thumb_opposition" joint="left_thumb_opposition" class="thumb_opposition_actuator"/>
+    <position name="left_thumb_mcp" joint="left_thumb_mcp" class="thumb_mcp_actuator"/>
+    <position name="left_thumb_ip" joint="left_thumb_ip" class="thumb_ip_actuator"/>
+    <position name="right_index_mcp" joint="right_index_mcp" class="finger_mcp_actuator"/>
+    <position name="right_index_pip" joint="right_index_pip" class="finger_joint_actuator"/>
+    <position name="right_index_dip" joint="right_index_dip" class="finger_joint_actuator"/>
+    <position name="right_middle_mcp" joint="right_middle_mcp" class="finger_mcp_actuator"/>
+    <position name="right_middle_pip" joint="right_middle_pip" class="finger_joint_actuator"/>
+    <position name="right_middle_dip" joint="right_middle_dip" class="finger_joint_actuator"/>
+    <position name="right_ring_mcp" joint="right_ring_mcp" class="finger_mcp_actuator"/>
+    <position name="right_ring_pip" joint="right_ring_pip" class="finger_joint_actuator"/>
+    <position name="right_ring_dip" joint="right_ring_dip" class="finger_joint_actuator"/>
+    <position name="right_pinky_mcp" joint="right_pinky_mcp" class="finger_mcp_actuator"/>
+    <position name="right_pinky_pip" joint="right_pinky_pip" class="finger_joint_actuator"/>
+    <position name="right_pinky_dip" joint="right_pinky_dip" class="finger_joint_actuator"/>
+    <position name="right_thumb_opposition" joint="right_thumb_opposition" class="thumb_opposition_actuator"/>
+    <position name="right_thumb_mcp" joint="right_thumb_mcp" class="thumb_mcp_actuator"/>
+    <position name="right_thumb_ip" joint="right_thumb_ip" class="thumb_ip_actuator"/>
+  </actuator>
+</mujoco>

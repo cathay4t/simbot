@@ -36,7 +36,16 @@ fn help_lists_all_subcommands() {
     assert!(output.status.success(), "help failed: {output:?}");
     let stdout = String::from_utf8(output.stdout).expect("utf8 help");
 
-    for subcommand in ["doctor", "probe", "sim-check", "run", "solve", "eval"] {
+    for subcommand in [
+        "doctor",
+        "probe",
+        "sim-check",
+        "capture",
+        "view",
+        "run",
+        "solve",
+        "eval",
+    ] {
         assert!(
             stdout.contains(subcommand),
             "missing `{subcommand}` in help:\n{stdout}"
@@ -46,7 +55,16 @@ fn help_lists_all_subcommands() {
 
 #[test]
 fn every_subcommand_has_help() {
-    for subcommand in ["doctor", "probe", "sim-check", "run", "solve", "eval"] {
+    for subcommand in [
+        "doctor",
+        "probe",
+        "sim-check",
+        "capture",
+        "view",
+        "run",
+        "solve",
+        "eval",
+    ] {
         let output = simbot()
             .args([subcommand, "--help"])
             .output()
@@ -97,7 +115,7 @@ fn solve_stub_echoes_seed_without_running() {
 }
 
 #[test]
-fn sim_check_runs_m1_cube_scene() {
+fn sim_check_runs_m2_robot_scene() {
     let output = simbot()
         .current_dir(workspace_root())
         .args(["sim-check", "--seconds", "1"])
@@ -113,16 +131,23 @@ fn sim_check_runs_m1_cube_scene() {
     );
     for expected in [
         "simbot sim-check",
-        "Bodies (30):",
-        "Joints (27):",
-        "Actuators (0): none",
+        "Bodies (80):",
+        "Joints (73):",
+        "Actuators (46):",
         "Cube: mass=97.060 g",
-        "Contacts (initial):",
-        "Simulation (500 steps @ 500 Hz, 1.000 s simulated",
+        "Robot: 2 arms (7/7 DoF each), 2 hands (15/15 DoF each, 5/5 digits), 2-DoF neck, 2 cameras",
+        "camera eye_left (id 0): body=head",
+        "camera eye_right (id 1): body=head",
+        "eye baseline: 65.000 mm",
+        "Robot simulation (500 steps @ 500 Hz, 1.000 s simulated, 50 control ticks @ 50 Hz",
+        "max robot joint drift:",
+        "robot contacts: max 0 simultaneous",
         "all values finite: yes",
         "[ok] 500 Hz physics",
         "[ok] motor-free cube with free joint",
-        "[ok] rest stability",
+        "[ok] robot morphology: 2 arms, 2 hands, 5 digits per hand, 2-DoF neck",
+        "[ok] exactly two 7-DoF arms, two five-finger hands, and two eye cameras",
+        "[ok] robot home pose",
         "Result: PASS",
     ] {
         assert!(
@@ -130,6 +155,191 @@ fn sim_check_runs_m1_cube_scene() {
             "sim-check output missing `{expected}`:\n{stdout}"
         );
     }
+}
+
+#[test]
+fn sim_check_still_supports_m1_cube_scene_config() {
+    let directory = tempfile::tempdir().expect("tempdir");
+    copy_configs_to(directory.path());
+    let simbot_path = directory.path().join("simbot.toml");
+    let scene = workspace_root().join("assets/cube/scene.xml");
+    let contents = fs::read_to_string(&simbot_path).expect("read simbot.toml");
+    fs::write(
+        &simbot_path,
+        contents.replace(
+            "scene = \"assets/robots/simbot/scene.xml\"",
+            &format!("scene = \"{}\"", scene.display()),
+        ),
+    )
+    .expect("write simbot.toml");
+
+    let output = simbot()
+        .current_dir(workspace_root())
+        .arg("--config-dir")
+        .arg(directory.path())
+        .args(["sim-check", "--seconds", "1"])
+        .output()
+        .expect("run M1 sim-check");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "M1 sim-check failed:\nstdout:\n{stdout}\nstderr:\n{stderr}"
+    );
+    for expected in [
+        "Bodies (30):",
+        "Joints (27):",
+        "Actuators (0): none",
+        "[ok] rest stability",
+        "Result: PASS",
+    ] {
+        assert!(
+            stdout.contains(expected),
+            "M1 sim-check output missing `{expected}`:\n{stdout}"
+        );
+    }
+}
+
+#[test]
+fn capture_poses_3_writes_six_valid_rgb_frames_and_metadata() {
+    let directory = tempfile::tempdir().expect("tempdir");
+    let output_dir = directory.path().join("capture");
+    let output = simbot()
+        .current_dir(workspace_root())
+        .args(["capture", "--poses", "3", "--output"])
+        .arg(&output_dir)
+        .output()
+        .expect("run capture");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "capture failed:\nstdout:\n{stdout}\nstderr:\n{stderr}"
+    );
+    assert!(stdout.contains("Frames written: 6"), "{stdout}");
+    assert!(stdout.contains("Result: PASS"), "{stdout}");
+
+    let manifest_path = output_dir.join("manifest.json");
+    let manifest: serde_json::Value = serde_json::from_str(
+        &fs::read_to_string(&manifest_path).expect("read manifest"),
+    )
+    .expect("parse manifest");
+    assert_eq!(manifest["schema_version"], 1);
+    assert_eq!(manifest["poses_requested"], 3);
+    assert_eq!(manifest["pose_count"], 3);
+    assert_eq!(manifest["frame_count"], 6);
+    let frames = manifest["frames"].as_array().expect("frames array");
+    assert_eq!(frames.len(), 6);
+
+    let mut per_pose = std::collections::BTreeMap::<u64, Vec<String>>::new();
+    for frame in frames {
+        let camera = frame["camera_name"]
+            .as_str()
+            .expect("camera name")
+            .to_owned();
+        assert!(camera == "eye_left" || camera == "eye_right");
+        let image_file = frame["image_file"].as_str().expect("image file");
+        let metadata_file =
+            frame["metadata_file"].as_str().expect("metadata file");
+        let image_path = output_dir.join(image_file);
+        let metadata_path = output_dir.join(metadata_file);
+        assert!(image_path.is_file(), "missing {}", image_path.display());
+        assert!(
+            metadata_path.is_file(),
+            "missing {}",
+            metadata_path.display()
+        );
+
+        let sidecar: serde_json::Value = serde_json::from_str(
+            &fs::read_to_string(&metadata_path).expect("read sidecar"),
+        )
+        .expect("parse sidecar");
+        assert_eq!(sidecar["view_id"], frame["view_id"]);
+        assert_eq!(sidecar["camera_id"], frame["camera_id"]);
+        assert_eq!(sidecar["camera_name"], camera);
+        assert_eq!(sidecar["pose_index"], frame["pose_index"]);
+        assert!(sidecar["head_pan_rad"].as_f64().expect("pan").is_finite());
+        assert!(sidecar["head_tilt_rad"].as_f64().expect("tilt").is_finite());
+        assert!(sidecar["sim_time_s"].as_f64().expect("sim time") > 0.0);
+
+        let (width, height, pixels) = decode_png_rgb(&image_path);
+        assert_eq!((width, height), (640, 480));
+        assert_eq!(pixels.len(), 640 * 480 * 3);
+        assert!(pixels.iter().any(|value| *value > 8));
+        let mean = pixels
+            .as_chunks::<3>()
+            .0
+            .iter()
+            .map(|p| {
+                f64::from(p[0]) * 0.299
+                    + f64::from(p[1]) * 0.587
+                    + f64::from(p[2]) * 0.114
+            })
+            .sum::<f64>()
+            / (640.0 * 480.0);
+        assert!(mean > 20.0, "frame mean luma {mean}");
+
+        per_pose
+            .entry(frame["pose_index"].as_u64().expect("pose index"))
+            .or_default()
+            .push(camera);
+    }
+    assert_eq!(per_pose.len(), 3);
+    for cameras in per_pose.values() {
+        assert_eq!(cameras.len(), 2);
+        assert!(cameras.contains(&"eye_left".to_owned()));
+        assert!(cameras.contains(&"eye_right".to_owned()));
+    }
+}
+
+#[test]
+fn capture_rejects_fewer_than_three_poses() {
+    let directory = tempfile::tempdir().expect("tempdir");
+    let output_dir = directory.path().join("capture");
+    let output = simbot()
+        .current_dir(workspace_root())
+        .args(["capture", "--poses", "2", "--output"])
+        .arg(&output_dir)
+        .output()
+        .expect("run capture");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(1));
+    assert!(
+        stderr.contains("--poses must be between 3 and 9"),
+        "{stderr}"
+    );
+    assert!(!output_dir.exists());
+}
+
+#[test]
+fn view_rejects_nonpositive_duration() {
+    let output = simbot()
+        .current_dir(workspace_root())
+        .args(["view", "--seconds", "0"])
+        .output()
+        .expect("run view");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(1));
+    assert!(stderr.contains("positive finite"), "{stderr}");
+}
+
+fn decode_png_rgb(path: &Path) -> (u32, u32, Vec<u8>) {
+    let file = fs::File::open(path).expect("open png");
+    let decoder = png::Decoder::new(std::io::BufReader::new(file));
+    let mut reader = decoder.read_info().expect("png info");
+    let size = reader.output_buffer_size().expect("png buffer size");
+    let mut buffer = vec![0_u8; size];
+    let info = reader.next_frame(&mut buffer).expect("png frame");
+    assert_eq!(info.color_type, png::ColorType::Rgb);
+    assert_eq!(info.bit_depth, png::BitDepth::Eight);
+    (
+        info.width,
+        info.height,
+        buffer[..info.buffer_size()].to_vec(),
+    )
 }
 
 #[test]

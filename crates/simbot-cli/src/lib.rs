@@ -1,10 +1,12 @@
 //! Command-line composition root for simbot.
 
+pub mod capture;
 pub mod cli;
 pub mod doctor;
 pub mod logging;
 pub mod probes;
 pub mod sim_check;
+pub mod view;
 
 use std::{path::Path, process::ExitCode};
 
@@ -25,6 +27,10 @@ pub fn run(cli: Cli) -> ExitCode {
         Commands::SimCheck { seconds } => {
             run_sim_check(&cli.config_dir, seconds)
         }
+        Commands::Capture { poses, output } => {
+            run_capture(&cli.config_dir, poses, &output)
+        }
+        Commands::View { seconds } => run_view(&cli.config_dir, seconds),
         Commands::Run => {
             logging::init_logging(None);
             eprintln!(
@@ -45,6 +51,36 @@ pub fn run(cli: Cli) -> ExitCode {
             logging::init_logging(None);
             eprintln!("simbot eval is planned for M7; no evaluation was run.");
             ExitCode::from(EXIT_NOT_IMPLEMENTED)
+        }
+    }
+}
+
+fn run_capture(config_dir: &Path, poses: usize, output: &Path) -> ExitCode {
+    match capture::run_capture(config_dir, poses, output) {
+        Ok(report) => {
+            print!("{}", report.render());
+            if report.passed {
+                ExitCode::from(EXIT_OK)
+            } else {
+                ExitCode::from(EXIT_FAILURE)
+            }
+        }
+        Err(error) => {
+            eprintln!("simbot capture failed: {error}");
+            ExitCode::from(EXIT_FAILURE)
+        }
+    }
+}
+
+fn run_view(config_dir: &Path, seconds: f64) -> ExitCode {
+    match view::run_view(config_dir, seconds) {
+        Ok(report) => {
+            print!("{}", report.render());
+            ExitCode::from(EXIT_OK)
+        }
+        Err(error) => {
+            eprintln!("simbot view failed: {error}");
+            ExitCode::from(EXIT_FAILURE)
         }
     }
 }

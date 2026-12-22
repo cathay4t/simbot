@@ -17,7 +17,12 @@ publish = false
 [workspace.dependencies]
 base64 = "0.22"
 clap = { version = "4.6", features = ["derive"] }
+glutin = "0.32"
+glutin-winit = "0.5"
+glutin_egl_sys = "0.7"
+libloading = "0.8"
 png = "0.18"
+raw-window-handle = "0.6"
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
@@ -26,6 +31,7 @@ thiserror = "2.0"
 toml = "0.8"
 tracing = { version = "0.1", default-features = false, features = ["std"] }
 tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
+winit = "0.30"
 ureq = { version = "3.6", default-features = false, features = [
     "rustls-no-provider",
     "rustls-webpki-roots",

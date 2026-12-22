@@ -35,16 +35,35 @@ Test-only upstream fixture (not a runtime asset)
   to point at the vendored textures) used solely for torque calibration
   comparison. It is never referenced by a runtime scene.
 
-Project-owned M1 scene asset
-----------------------------
-- assets/cube/scene.xml (Apache-2.0): passive table, high-friction rubber mat,
-  and floor with no joints or actuators, including the motor-free cube.
+Project-owned scene assets
+--------------------------
+- assets/cube/scene.xml (M1, Apache-2.0): passive table, high-friction rubber
+  mat, and floor with no joints or actuators, including the motor-free cube.
+- assets/robots/simbot/scene.xml (M2, Apache-2.0): runtime humanoid upper-body
+  scene that includes the passive table/cube scene and the robot, preserves the
+  cube model, and defines the home keyframe and structural collision filters.
 
-Planned third-party assets (not yet present)
---------------------------------------------
-- Arm/hand assets (to be selected in M2; license review required before
-  vendoring) - the fallback is a custom self-contained MJCF model.
-- No robot, hand, or camera assets are vendored in M1.
+Project-owned robot assets (M2, Apache-2.0)
+-------------------------------------------
+- assets/robots/simbot/upper_body.xml: fixed pedestal and torso, 2-DoF neck,
+  head, exactly two eye cameras (`eye_left`, `eye_right`), materials, default
+  classes, and 46 robot position actuators.
+- assets/robots/simbot/arm_left.xml and arm_right.xml: custom symmetric 7-DoF
+  arms. This is the self-contained fallback described in the design because no
+  MuJoCo Menagerie `ufactory_xarm7` checkout was present locally.
+- assets/robots/simbot/hand_left.xml and hand_right.xml: custom `simbot_hand_v1`
+  five-finger hands with 15 DoF each (four 3-joint fingers plus a 3-joint
+  opposable thumb), capsule collisions, and high-friction fingertip pads.
+- All robot geometry, MJCF, and code were authored for simbot. No third-party
+  arm, hand, mesh, or camera asset is vendored in M2. `microduck-rust-rl` was
+  consulted as an architectural reference only; no code or model assets were
+  copied.
+
+Not vendored / optional assets
+------------------------------
+- MuJoCo Menagerie `ufactory_xarm7` (BSD-3-Clause per design): not vendored;
+  custom 7-DoF arm fallback used instead.
+- Shadow Hand: optional later upgrade; not vendored in M2.
 
 Vendored asset policy
 =====================

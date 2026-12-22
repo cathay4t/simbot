@@ -1,6 +1,6 @@
 # License and Attribution Plan
 
-Status: M1 record, 2026-12-22
+Status: M2 record, 2026-12-22
 Scope: project code, vendored assets, recorded API data, and external system
 components
 
@@ -37,13 +37,20 @@ Vendored in M1:
 | Upstream motorized cube fixture (`crates/simbot-sim/tests/fixtures/cube_3x3x3_upstream.xml`) | Test-only in M1 | Same upstream source and Apache-2.0 license | `assets/cube/NOTICE` and root `NOTICE`; only `texturedir` adjusted to the vendored textures; never referenced by a runtime scene |
 | Project-owned cube scene (`assets/cube/scene.xml`) | Vendored in M1 | Project-owned, Apache-2.0 | No third-party attribution required |
 
-Planned or undecided:
+Added in M2 (all project-owned, Apache-2.0):
+
+| Asset | Status | Upstream / license | Attribution |
+| --- | --- | --- | --- |
+| Robot runtime scene (`assets/robots/simbot/scene.xml`) | Added in M2 | Project-owned, Apache-2.0 | Root `NOTICE`; includes the M1 cube scene and custom robot, defines home keyframe and collision filters |
+| Robot body, head, cameras, actuators (`assets/robots/simbot/upper_body.xml`) | Added in M2 | Project-owned, Apache-2.0 | Root `NOTICE`; no third-party assets |
+| Custom 7-DoF arms (`assets/robots/simbot/arm_left.xml`, `arm_right.xml`) | Added in M2 | Project-owned, Apache-2.0 | Root `NOTICE`; chosen as the design's custom fallback because no Menagerie checkout was available locally |
+| `simbot_hand_v1` five-finger hands (`assets/robots/simbot/hand_left.xml`, `hand_right.xml`) | Added in M2 | Project-owned, Apache-2.0 | Root `NOTICE`; 15 DoF each, including 3-joint opposable thumb and fingertip pads |
+
+Not vendored / optional:
 
 | Asset | Status | Upstream / license | Attribution plan |
 | --- | --- | --- | --- |
-| Arm model (`ufactory_xarm7` candidate) | Decision in M2 | MuJoCo Menagerie, BSD-3-Clause per design; verify before copying | Keep upstream license and attribution if vendored |
-| Custom arm fallback | If needed in M2 | Project-owned, Apache-2.0 | No third-party attribution required |
-| `simbot_hand_v1` custom hand | Planned for M2 | Project-owned, Apache-2.0 | No third-party attribution required |
+| `ufactory_xarm7` Menagerie arm | Not vendored in M2 | MuJoCo Menagerie, BSD-3-Clause per design; no local checkout | Would require upstream license/NOTICE if vendored later; custom arm used now |
 | Shadow Hand (optional) | Not required for v1 | Verify before considering | Only vendor if simulation cost and license review allow |
 
 Runtime assets ship with the repository and are loaded from local paths. The
@@ -82,7 +89,7 @@ for deterministic replay:
   response content for tests;
 - never include live secrets or private account data in logs or fixtures.
 
-## 6. M1 verification
+## 6. M1 and M2 verification
 
 - `LICENSE` is present at the repository root.
 - `assets/cube/LICENSE` is the verbatim upstream Apache-2.0 license;
@@ -96,5 +103,12 @@ for deterministic replay:
 - The DeepSeek M1 probe recorded only the capability outcome, model names
   reported by the service, base URL, and date; no key, authorization header,
   or private account data was written to the repository.
+- M2 adds no third-party robot, hand, mesh, or camera assets. All files under
+  `assets/robots/simbot/` are project-owned Apache-2.0 assets recorded in root
+  `NOTICE`; the custom arm is the documented fallback when Menagerie is not
+  locally available.
+- M2 capture outputs are generated at runtime (default `captures/`, ignored by
+  git) and are not vendored assets. No DeepSeek calls or recorded API responses
+  are introduced by M2.
 - The workspace contains no cube solver, local color recognizer, runtime cube
   motor, motorized fixture, or hardware driver code.

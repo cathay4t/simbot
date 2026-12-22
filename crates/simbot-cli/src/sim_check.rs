@@ -8,7 +8,9 @@ use std::{
 
 use simbot_core::config::ConfigBundle;
 use simbot_sim::{
-    ContactSummary, StabilityReport, World, official_cube, stability_limits,
+    ContactSummary, RobotStabilityReport, StabilityReport, World,
+    official_cube, robot_limits, stability_limits,
+    verify_workspace_reachability,
 };
 
 /// Result of one `simbot sim-check` run.
@@ -204,25 +206,129 @@ pub fn run_sim_check(
         ),
     ));
     checks.push((
-        world.model().npair() == 1054 && world.model().nexclude() == 12,
+        world.model().npair() == 1054 && audit.cube_excludes == 12,
         format!(
-            "official contact model: {} pairs (expected 1054), {} excludes (expected 12)",
+            "official cube contact model: {} pairs (expected 1054), {} cube excludes (expected 12), {} total scene excludes",
             world.model().npair(),
+            audit.cube_excludes,
             world.model().nexclude()
         ),
     ));
 
-    let wall_start = Instant::now();
-    let stability = world.run_stability_check(duration_s);
-    let wall_ms = wall_start.elapsed().as_secs_f64() * 1000.0;
-    lines.extend(render_stability(&stability, wall_ms));
-    checks.push((
-        stability.passes_documented_limits(),
-        "rest stability, no spontaneous turns, no NaN, bounded drift/penetration"
-            .to_owned(),
-    ));
+    let robot_topology = world.robot_topology();
+    if let Some(topology) = &robot_topology {
+        lines.push(format!(
+            "Robot: {} arms ({} DoF each), {} hands ({} DoF each, {} digits), {}-DoF neck, {} cameras",
+            topology.arms,
+            topology
+                .arm_dofs
+                .iter()
+                .map(usize::to_string)
+                .collect::<Vec<_>>()
+                .join("/"),
+            topology.hands,
+            topology
+                .hand_dofs
+                .iter()
+                .map(usize::to_string)
+                .collect::<Vec<_>>()
+                .join("/"),
+            topology
+                .digits_per_hand
+                .iter()
+                .map(usize::to_string)
+                .collect::<Vec<_>>()
+                .join("/"),
+            topology.neck_dofs,
+            topology.cameras.len()
+        ));
+        for camera in &topology.cameras {
+            lines.push(format!(
+                "  camera {} (id {}): body={} fovy={:.2} deg hfov={:.2} deg pos=({:.4}, {:.4}, {:.4}) m",
+                camera.name,
+                camera.id,
+                camera.body,
+                camera.fovy_deg,
+                camera.horizontal_fov_deg,
+                camera.position_m[0],
+                camera.position_m[1],
+                camera.position_m[2]
+            ));
+        }
+        lines.push(format!(
+            "  eye baseline: {:.3} mm",
+            topology.camera_baseline_m * 1000.0
+        ));
+        checks.push((
+            topology.arms == 2
+                && topology.hand_dofs.len() == 2
+                && topology.hands == 2,
+            format!(
+                "robot morphology: {} arms, {} hands, 5 digits per hand, 2-DoF neck",
+                topology.arms, topology.hands
+            ),
+        ));
+        checks.push((
+            topology.passes_m2_contract(),
+            "exactly two 7-DoF arms, two five-finger hands, and two eye cameras (65 mm baseline, 65-75 deg horizontal FOV)"
+                .to_owned(),
+        ));
+        match verify_workspace_reachability(&world) {
+            Ok(solutions) => {
+                lines.push(format!(
+                    "IK reachability: {} cube-workspace poses reached by both hands within joint limits and collision clearances",
+                    solutions.len()
+                ));
+                checks.push((
+                    true,
+                    format!(
+                        "IK reachability: {} cube-workspace poses reached for both hands",
+                        solutions.len()
+                    ),
+                ));
+            }
+            Err(error) => {
+                lines.push(format!("IK reachability: FAIL ({error})"));
+                checks
+                    .push((false, format!("IK reachability failed: {error}")));
+            }
+        }
+    }
 
-    let final_snapshot = &stability.final_snapshot;
+    let wall_start = Instant::now();
+    let (final_snapshot, stability_description) = if robot_topology.is_some() {
+        let report = world.run_robot_stability_check(
+            duration_s,
+            simulation.physics_substeps as usize,
+        );
+        let wall_ms = wall_start.elapsed().as_secs_f64() * 1000.0;
+        lines.extend(render_robot_stability(&report, wall_ms));
+        let ok = report.passes_documented_limits();
+        (
+            world.snapshot(),
+            (
+                ok,
+                "robot home pose, no NaN/collapse, bounded joint drift, zero robot contacts, resting cube stability"
+                    .to_owned(),
+            ),
+        )
+    } else {
+        let stability = world.run_stability_check(duration_s);
+        let wall_ms = wall_start.elapsed().as_secs_f64() * 1000.0;
+        lines.extend(render_stability(&stability, wall_ms));
+        let ok = stability.passes_documented_limits();
+        (
+            stability.final_snapshot,
+            (
+                ok,
+                "rest stability, no spontaneous turns, no NaN, bounded drift/penetration"
+                    .to_owned(),
+            ),
+        )
+    };
+    checks.push((stability_description.0, stability_description.1));
+
+    let final_snapshot = &final_snapshot;
     lines.extend(render_contacts(
         "Contacts (final)",
         &final_snapshot.contacts,
@@ -393,6 +499,75 @@ fn render_contacts(
             groups.len() - shown
         ));
     }
+    lines
+}
+
+fn render_robot_stability(
+    report: &RobotStabilityReport,
+    wall_ms: f64,
+) -> Vec<String> {
+    let mut lines = Vec::new();
+    lines.push(format!(
+        "Robot simulation ({} steps @ 500 Hz, {:.3} s simulated, {} control ticks @ 50 Hz, {:.1} ms wall):",
+        report.steps, report.duration_s, report.control_ticks, wall_ms
+    ));
+    lines.push(format!(
+        "  max robot joint drift: {:.4} deg ({:.4} rad; limit {:.3} deg)",
+        report.max_joint_drift_rad.to_degrees(),
+        report.max_joint_drift_rad,
+        robot_limits::HOME_JOINT_DRIFT_RAD.to_degrees()
+    ));
+    lines.push(format!(
+        "  final robot joint drift: {:.4} deg",
+        report.final_joint_drift_rad.to_degrees()
+    ));
+    lines.push(format!(
+        "  max robot joint speed: {:.3} rad/s",
+        report.max_joint_velocity_rad_s
+    ));
+    lines.push(format!(
+        "  max joint limit violation: {:.6} rad (tolerance {:.6} rad)",
+        report.max_joint_limit_violation_rad,
+        robot_limits::JOINT_LIMIT_TOLERANCE_RAD
+    ));
+    lines.push(format!(
+        "  robot contacts: max {} simultaneous (steps with contacts: {})",
+        report.max_robot_contacts, report.robot_contact_steps
+    ));
+    lines.push(format!(
+        "  max penetration: {:.6} mm (limit {:.3} mm)",
+        report.max_penetration_m * 1000.0,
+        stability_limits::PENETRATION_M * 1000.0
+    ));
+    lines.push(format!(
+        "  max contact force: {:.3} N (limit {:.1} N)",
+        report.max_contact_force_n,
+        robot_limits::MAX_HOME_CONTACT_FORCE_N
+    ));
+    lines.push(format!(
+        "  cube position drift: {:.6} mm (limit {:.3} mm)",
+        report.position_drift_m * 1000.0,
+        stability_limits::POSITION_DRIFT_M * 1000.0
+    ));
+    lines.push(format!(
+        "  cube orientation drift: {:.4} deg (limit {:.3} deg)",
+        report.orientation_drift_deg,
+        stability_limits::ORIENTATION_DRIFT_DEG
+    ));
+    lines.push(format!(
+        "  max cubelet rotation: {:.4} deg (limit {:.3} deg)",
+        report.max_cubelet_rotation_deg,
+        stability_limits::CUBELET_ROTATION_DEG
+    ));
+    lines.push(format!(
+        "  max center hinge angle: {:.4} deg (limit {:.3} deg)",
+        report.max_hinge_angle_rad.to_degrees(),
+        stability_limits::HINGE_ANGLE_RAD.to_degrees()
+    ));
+    lines.push(format!(
+        "  all values finite: {}",
+        if report.all_finite { "yes" } else { "no" }
+    ));
     lines
 }
 

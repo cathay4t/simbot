@@ -1,0 +1,51 @@
+<mujoco>
+<body name="right_arm_shoulder_yaw" pos="0.210 0.030 0.380" childclass="robot_arm">
+  <!-- Custom 7-DoF simbot arm: 3-DoF shoulder, elbow, forearm roll, 2-DoF wrist. -->
+  <joint name="right_arm_shoulder_yaw" class="robot_arm_shoulder_joint"
+         axis="0 0 1" range="-2.8 2.8"/>
+  <geom name="right_arm_shoulder_housing" type="sphere" size="0.044"
+        material="robot_joint" class="robot_arm_geom"/>
+  <body name="right_arm_shoulder_pitch" pos="0 0 0">
+    <joint name="right_arm_shoulder_pitch" class="robot_arm_shoulder_joint"
+           axis="1 0 0" range="-2.0 2.2"/>
+    <geom name="right_arm_shoulder_pitch_hub" type="sphere" size="0.030"
+          material="robot_joint" class="robot_arm_geom"/>
+    <body name="right_arm_shoulder_roll" pos="0 0 0">
+      <joint name="right_arm_shoulder_roll" class="robot_arm_shoulder_joint"
+             axis="0 1 0" range="-2.4 2.4"/>
+      <geom name="right_arm_upper" type="capsule"
+            fromto="0 0 -0.015 0 0 -0.295" size="0.036"
+            material="robot_shell" class="robot_arm_geom"/>
+      <body name="right_arm_elbow" pos="0 0 -0.300">
+        <joint name="right_arm_elbow" class="robot_arm_elbow_joint"
+               axis="1 0 0" range="0.0 2.6"/>
+        <geom name="right_arm_elbow_geom" type="sphere" size="0.035"
+              material="robot_joint" class="robot_arm_geom"/>
+        <geom name="right_arm_forearm" type="capsule"
+              fromto="0 0 -0.012 0 0 -0.265" size="0.031"
+              material="robot_shell" class="robot_arm_geom"/>
+        <body name="right_arm_forearm_roll" pos="0 0 -0.270">
+          <joint name="right_arm_forearm_roll" class="robot_arm_wrist_joint"
+                 axis="0 0 1" range="-2.8 2.8"/>
+          <geom name="right_arm_wrist_cuff" type="capsule"
+                fromto="0 0 0 0 0 -0.030" size="0.028"
+                material="robot_joint" class="robot_arm_geom"/>
+          <body name="right_arm_wrist_pitch" pos="0 0 0">
+            <joint name="right_arm_wrist_pitch" class="robot_arm_wrist_joint"
+                   axis="1 0 0" range="-2.1 2.1"/>
+            <geom name="right_arm_wrist_pitch_hub" type="sphere" size="0.022"
+                  material="robot_joint" class="robot_arm_geom"/>
+            <body name="right_arm_wrist_roll" pos="0 0 -0.035">
+              <joint name="right_arm_wrist_roll" class="robot_arm_wrist_joint"
+                     axis="0 0 1" range="-2.2 2.2"/>
+              <geom name="right_arm_wrist_joint" type="sphere" size="0.025"
+                    material="robot_joint" class="robot_arm_geom"/>
+              <include file="hand_right.xml"/>
+            </body>
+          </body>
+        </body>
+      </body>
+    </body>
+  </body>
+</body>
+</mujoco>

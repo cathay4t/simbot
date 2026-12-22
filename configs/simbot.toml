@@ -1,17 +1,17 @@
 # simbot runtime configuration.
-# M1 uses the passive table/floor scene with the motor-free physical cube.
-# M2 will switch to the robot scene under assets/robots/simbot/.
+# M2 uses the humanoid upper-body robot scene with the passive table, motor-free
+# physical cube, two 7-DoF arms, two 15-DoF five-finger hands, and two eye cameras.
 
 [simulation]
 # Runtime scene path, relative to the working directory or config parent.
-scene = "assets/cube/scene.xml"
+scene = "assets/robots/simbot/scene.xml"
 # Deterministic physics/control seed.
 seed = 1
 # 500 Hz physics, 50 Hz control, 10 substeps per control tick.
 physics_hz = 500
 control_hz = 50
 physics_substeps = 10
-# Headless is required on servers; the viewer is optional once implemented.
+# Headless is required on servers; the debug viewer is optional and never used for perception.
 headless = true
 
 [viewer]

@@ -1,0 +1,129 @@
+<mujoco>
+<body name="left_hand" pos="0 0 0" childclass="robot_hand">
+  <!-- simbot_hand_v1: palm, four three-joint fingers, and an opposable thumb. -->
+  <geom name="left_palm" type="box" pos="0 0 -0.045" size="0.042 0.016 0.042"
+        material="robot_palm" class="robot_palm_geom"/>
+  <geom name="left_palm_back" type="box" pos="0 -0.015 -0.045" size="0.034 0.008 0.036"
+        material="robot_shell" class="robot_palm_geom"/>
+  <body name="left_index_proximal" pos="-0.0290 0 -0.088">
+    <joint name="left_index_mcp" class="robot_finger_mcp" axis="1 0 0"
+           range="-0.15 1.55"/>
+    <geom name="left_index_proximal_geom" type="capsule"
+          fromto="0 0 0 0 0 -0.038" size="0.0085"
+          material="robot_skin" class="robot_finger_geom"/>
+    <body name="left_index_middle" pos="0 0 -0.038">
+      <joint name="left_index_pip" class="robot_finger_pip" axis="1 0 0"
+             range="0.0 1.75"/>
+      <geom name="left_index_middle_geom" type="capsule"
+            fromto="0 0 0 0 0 -0.026" size="0.0075"
+            material="robot_skin" class="robot_finger_geom"/>
+      <body name="left_index_distal" pos="0 0 -0.026">
+        <joint name="left_index_dip" class="robot_finger_dip" axis="1 0 0"
+               range="0.0 1.35"/>
+        <geom name="left_index_distal_geom" type="capsule"
+              fromto="0 0 0 0 0 -0.020" size="0.0070"
+              material="robot_skin" class="robot_finger_geom"/>
+        <geom name="left_index_pad" type="sphere"
+              pos="0 0.0065 -0.019" size="0.0085"
+              material="robot_rubber" class="robot_fingertip_geom"/>
+      </body>
+    </body>
+  </body>
+  <body name="left_middle_proximal" pos="-0.0090 0 -0.088">
+    <joint name="left_middle_mcp" class="robot_finger_mcp" axis="1 0 0"
+           range="-0.15 1.55"/>
+    <geom name="left_middle_proximal_geom" type="capsule"
+          fromto="0 0 0 0 0 -0.042" size="0.0085"
+          material="robot_skin" class="robot_finger_geom"/>
+    <body name="left_middle_middle" pos="0 0 -0.042">
+      <joint name="left_middle_pip" class="robot_finger_pip" axis="1 0 0"
+             range="0.0 1.75"/>
+      <geom name="left_middle_middle_geom" type="capsule"
+            fromto="0 0 0 0 0 -0.028" size="0.0075"
+            material="robot_skin" class="robot_finger_geom"/>
+      <body name="left_middle_distal" pos="0 0 -0.028">
+        <joint name="left_middle_dip" class="robot_finger_dip" axis="1 0 0"
+               range="0.0 1.35"/>
+        <geom name="left_middle_distal_geom" type="capsule"
+              fromto="0 0 0 0 0 -0.021" size="0.0070"
+              material="robot_skin" class="robot_finger_geom"/>
+        <geom name="left_middle_pad" type="sphere"
+              pos="0 0.0065 -0.020" size="0.0085"
+              material="robot_rubber" class="robot_fingertip_geom"/>
+      </body>
+    </body>
+  </body>
+  <body name="left_ring_proximal" pos="0.0110 0 -0.088">
+    <joint name="left_ring_mcp" class="robot_finger_mcp" axis="1 0 0"
+           range="-0.15 1.55"/>
+    <geom name="left_ring_proximal_geom" type="capsule"
+          fromto="0 0 0 0 0 -0.038" size="0.0085"
+          material="robot_skin" class="robot_finger_geom"/>
+    <body name="left_ring_middle" pos="0 0 -0.038">
+      <joint name="left_ring_pip" class="robot_finger_pip" axis="1 0 0"
+             range="0.0 1.75"/>
+      <geom name="left_ring_middle_geom" type="capsule"
+            fromto="0 0 0 0 0 -0.026" size="0.0075"
+            material="robot_skin" class="robot_finger_geom"/>
+      <body name="left_ring_distal" pos="0 0 -0.026">
+        <joint name="left_ring_dip" class="robot_finger_dip" axis="1 0 0"
+               range="0.0 1.35"/>
+        <geom name="left_ring_distal_geom" type="capsule"
+              fromto="0 0 0 0 0 -0.020" size="0.0070"
+              material="robot_skin" class="robot_finger_geom"/>
+        <geom name="left_ring_pad" type="sphere"
+              pos="0 0.0065 -0.019" size="0.0085"
+              material="robot_rubber" class="robot_fingertip_geom"/>
+      </body>
+    </body>
+  </body>
+  <body name="left_pinky_proximal" pos="0.0310 0 -0.088">
+    <joint name="left_pinky_mcp" class="robot_finger_mcp" axis="1 0 0"
+           range="-0.15 1.55"/>
+    <geom name="left_pinky_proximal_geom" type="capsule"
+          fromto="0 0 0 0 0 -0.032" size="0.0085"
+          material="robot_skin" class="robot_finger_geom"/>
+    <body name="left_pinky_middle" pos="0 0 -0.032">
+      <joint name="left_pinky_pip" class="robot_finger_pip" axis="1 0 0"
+             range="0.0 1.75"/>
+      <geom name="left_pinky_middle_geom" type="capsule"
+            fromto="0 0 0 0 0 -0.022" size="0.0075"
+            material="robot_skin" class="robot_finger_geom"/>
+      <body name="left_pinky_distal" pos="0 0 -0.022">
+        <joint name="left_pinky_dip" class="robot_finger_dip" axis="1 0 0"
+               range="0.0 1.35"/>
+        <geom name="left_pinky_distal_geom" type="capsule"
+              fromto="0 0 0 0 0 -0.018" size="0.0070"
+              material="robot_skin" class="robot_finger_geom"/>
+        <geom name="left_pinky_pad" type="sphere"
+              pos="0 0.0065 -0.017" size="0.0085"
+              material="robot_rubber" class="robot_fingertip_geom"/>
+      </body>
+    </body>
+  </body>
+  <body name="left_thumb_cmc" pos="-0.0460 0.028 -0.038">
+    <joint name="left_thumb_opposition" class="robot_thumb_cmc" axis="0 -1 0"
+           range="-0.35 1.35"/>
+    <geom name="left_thumb_metacarpal_geom" type="capsule"
+          fromto="0 0 0 0 0 -0.028" size="0.0100"
+          material="robot_skin" class="robot_finger_geom"/>
+    <body name="left_thumb_mcp" pos="0 0 -0.028">
+      <joint name="left_thumb_mcp" class="robot_thumb_mcp" axis="1 0 0"
+             range="-0.35 1.50"/>
+      <geom name="left_thumb_proximal_geom" type="capsule"
+            fromto="0 0 0 0 0 -0.025" size="0.0090"
+            material="robot_skin" class="robot_finger_geom"/>
+      <body name="left_thumb_ip" pos="0 0 -0.025">
+        <joint name="left_thumb_ip" class="robot_thumb_ip" axis="1 0 0"
+               range="0.0 1.40"/>
+        <geom name="left_thumb_distal_geom" type="capsule"
+              fromto="0 0 0 0 0 -0.020" size="0.0080"
+              material="robot_skin" class="robot_finger_geom"/>
+        <geom name="left_thumb_pad" type="sphere"
+              pos="0 0.0065 -0.019" size="0.0090"
+              material="robot_rubber" class="robot_fingertip_geom"/>
+      </body>
+    </body>
+  </body>
+</body>
+</mujoco>

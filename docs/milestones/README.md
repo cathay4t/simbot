@@ -1,6 +1,6 @@
 # simbot Milestones
 
-Status: planned baseline, 2026-12-22
+Status: M2 verified, 2026-12-22
 Design baseline: [../design.md](../design.md)
 
 This directory contains the ordered milestones for simbot. Each milestone is
@@ -21,7 +21,7 @@ are goals, not promises; results must always be reported honestly.
 | --- | --- | --- | --- | --- |
 | [M0](M0.md) | Bootstrap and design baseline | - | Rust workspace builds; CLI/doctor works; docs baseline; no solver code | In progress (implementation verified; awaiting design acceptance) |
 | [M1](M1.md) | MuJoCo world and physical cube | M0 | Motor-free calibrated cube; physics tests pass; DeepSeek vision probe recorded | Done (verified 2026-12-22) |
-| [M2](M2.md) | Humanoid upper body: two arms, two hands, two eyes | M1 | Stable robot; two hands; exactly two eye cameras; capture 3+ views | Planned |
+| [M2](M2.md) | Humanoid upper body: two arms, two hands, two eyes | M1 | Stable robot; two hands; exactly two eye cameras; capture 3+ views | Done (verified 2026-12-22) |
 | [M3](M3.md) | DeepSeek observation and solve-plan protocol | M2, M1 probe | 3+ images -> validated observation and legal plan; no local CV/solver | Planned |
 | [M4](M4.md) | Control, safety, and skill framework | M2 | 50 Hz loop, safety, skill manager, command compiler verified | Planned |
 | [M5](M5.md) | Two-handed physical face turns and reorientation | M4 | All 6 faces turn physically; short fixed sequences; zero cheats | Planned |
