@@ -77,8 +77,9 @@ pub fn run_view(
 
     let slot = SnapshotSlot::new();
     let control = ViewerControl::new();
-    let (ready_tx, ready_rx) = mpsc::channel::<ReadyMessage>();
-    let (stats_tx, stats_rx) = mpsc::channel::<Result<ViewStats, String>>();
+    let (ready_tx, ready_rx) = mpsc::sync_channel::<ReadyMessage>(1);
+    let (stats_tx, stats_rx) =
+        mpsc::sync_channel::<Result<ViewStats, String>>(1);
 
     let physics_slot = slot.clone();
     let physics_control = Arc::clone(&control);

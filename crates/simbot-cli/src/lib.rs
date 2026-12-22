@@ -7,6 +7,7 @@ pub mod logging;
 pub mod observe;
 pub mod probes;
 pub mod protocol_capture;
+pub mod run;
 pub mod sim_check;
 pub mod view;
 
@@ -47,14 +48,18 @@ pub fn run(cli: Cli) -> ExitCode {
             validation_retries,
             scramble,
         ),
-        Commands::Run => {
-            logging::init_logging(None);
-            eprintln!(
-                "simbot run is planned for later milestones; no simulation or \
-                 robot control was started."
-            );
-            ExitCode::from(EXIT_NOT_IMPLEMENTED)
-        }
+        Commands::Run {
+            mode,
+            max_ticks,
+            idle_only,
+            verify_replay,
+        } => run_control(
+            &cli.config_dir,
+            mode,
+            max_ticks,
+            idle_only,
+            verify_replay,
+        ),
         Commands::Solve { seed } => {
             logging::init_logging(None);
             eprintln!(
@@ -113,6 +118,35 @@ fn run_sim_check(config_dir: &Path, seconds: f64) -> ExitCode {
         }
         Err(error) => {
             eprintln!("simbot sim-check failed: {error}");
+            ExitCode::from(EXIT_FAILURE)
+        }
+    }
+}
+
+fn run_control(
+    config_dir: &Path,
+    mode: cli::ControlRunMode,
+    max_ticks: usize,
+    idle_only: bool,
+    verify_replay: bool,
+) -> ExitCode {
+    match run::run_control(
+        config_dir,
+        mode,
+        max_ticks,
+        idle_only,
+        verify_replay,
+    ) {
+        Ok(report) => {
+            print!("{}", report.render());
+            if report.passed {
+                ExitCode::from(EXIT_OK)
+            } else {
+                ExitCode::from(EXIT_FAILURE)
+            }
+        }
+        Err(error) => {
+            eprintln!("simbot run failed: {error}");
             ExitCode::from(EXIT_FAILURE)
         }
     }

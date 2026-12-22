@@ -1,6 +1,6 @@
 # License and Attribution Plan
 
-Status: M3 record, 2026-12-22
+Status: M4 record, 2026-12-22
 Scope: project code, vendored assets, recorded API data, and external system
 components
 
@@ -53,6 +53,13 @@ Added in M3 (project-owned code/data, no new vendored assets):
 | `tests/recorded_deepseek/*.json` and `README.md` | Added in M3 | Project-generated synthetic OpenAI-compatible response bundles for offline tests | No third-party content, keys, authorization headers, or live account data; documented in the directory README and root `NOTICE` |
 | Rust crates `image` and `sha2` | Added in M3 | Cargo dependencies governed by their upstream licenses (not vendored) | Runtime/binary distributors should collect dependency notices from Cargo metadata per section 4 |
 
+Added in M4 (project-owned code/config, no new vendored assets):
+
+| Item | Status | Upstream / license | Attribution |
+| --- | --- | --- | --- |
+| Control, compiler, skill, safety, policy, telemetry, and runtime code | Added in M4 | Project-owned, Apache-2.0 | No third-party code or assets copied; no live account data |
+| Rust crate `nalgebra` | Added in M4 | External Cargo dependency governed by its upstream license; not vendored | Runtime/binary distributors collect notices from Cargo metadata per section 4 |
+
 Not vendored / optional:
 
 | Asset | Status | Upstream / license | Attribution plan |
@@ -96,7 +103,7 @@ for deterministic replay:
   response content for tests;
 - never include live secrets or private account data in logs or fixtures.
 
-## 6. M1, M2, and M3 verification
+## 6. M1-M4 verification
 
 - `LICENSE` is present at the repository root.
 - `assets/cube/LICENSE` is the verbatim upstream Apache-2.0 license;
@@ -124,5 +131,10 @@ for deterministic replay:
   authorization headers, or account identifiers were committed. Live M3
   evidence in `docs/milestones/M3.md` contains sanitized metrics, hashes, and
   timing only.
+- M4 adds only project-owned code, configuration, tests, and documentation,
+  plus the external Cargo dependency `nalgebra` for damped least-squares IK.
+  No assets, meshes, recorded API data, keys, or account identifiers were
+  vendored. M4 runtime reports contain only measured local simulation state,
+  timing, state hashes, and synthetic skill/safety events.
 - The workspace contains no cube solver, local color recognizer, runtime cube
   motor, motorized fixture, or hardware driver code.

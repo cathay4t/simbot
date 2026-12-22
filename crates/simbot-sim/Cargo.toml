@@ -19,7 +19,9 @@ glutin.workspace = true
 glutin-winit.workspace = true
 glutin_egl_sys.workspace = true
 libloading.workspace = true
+nalgebra.workspace = true
 raw-window-handle.workspace = true
+simbot-core = { path = "../simbot-core" }
 thiserror.workspace = true
 winit.workspace = true
 

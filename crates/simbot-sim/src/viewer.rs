@@ -65,6 +65,7 @@ use crate::{
 const SCROLL_ZOOM: f64 = 0.02;
 const SCROLL_PIXEL_SCALE: f64 = 0.1;
 const TOUCH_ZOOM_GAIN: f64 = 0.8;
+const MAX_PENDING_FRICTION_EDITS: usize = 64;
 
 /// Shared pause/step/stop and friction-edit control for the viewer and the
 /// simulation thread.
@@ -74,7 +75,7 @@ pub struct ViewerControl {
     step_requested: AtomicBool,
     stopping: AtomicBool,
     failed: AtomicBool,
-    friction_edits: Mutex<Vec<(usize, [f64; 3])>>,
+    friction_edits: Mutex<VecDeque<(usize, [f64; 3])>>,
 }
 
 impl ViewerControl {
@@ -127,7 +128,10 @@ impl ViewerControl {
     /// Queue a geom-friction edit for the simulation thread to apply.
     pub fn queue_friction(&self, geom: usize, friction: [f64; 3]) {
         if let Ok(mut edits) = self.friction_edits.lock() {
-            edits.push((geom, friction));
+            if edits.len() >= MAX_PENDING_FRICTION_EDITS {
+                edits.pop_front();
+            }
+            edits.push_back((geom, friction));
         }
     }
 
@@ -135,7 +139,7 @@ impl ViewerControl {
     pub fn take_friction_edits(&self) -> Vec<(usize, [f64; 3])> {
         self.friction_edits
             .lock()
-            .map(|mut edits| std::mem::take(&mut *edits))
+            .map(|mut edits| edits.drain(..).collect())
             .unwrap_or_default()
     }
 }
@@ -724,8 +728,8 @@ mod tests {
             World::load_scene(robot_scene(), 1).expect("load robot scene");
         let slot = SnapshotSlot::new();
         let held_slot = slot.clone();
-        let (locked_tx, locked_rx) = mpsc::channel();
-        let (release_tx, release_rx) = mpsc::channel();
+        let (locked_tx, locked_rx) = mpsc::sync_channel(1);
+        let (release_tx, release_rx) = mpsc::sync_channel(1);
         let holder = thread::spawn(move || {
             let _guard = held_slot.slot.lock().expect("slot lock");
             locked_tx.send(()).expect("locked signal");
@@ -899,6 +903,21 @@ mod tests {
             vec![(7, [1.0, 0.01, 0.001]), (9, [0.5, 0.02, 0.002])]
         );
         assert!(control.take_friction_edits().is_empty());
+    }
+
+    #[test]
+    fn viewer_friction_handoff_stays_bounded() {
+        let control = ViewerControl::new();
+        for geom in 0..(MAX_PENDING_FRICTION_EDITS + 5) {
+            control.queue_friction(geom, [1.0, 0.02, 0.002]);
+        }
+        let edits = control.take_friction_edits();
+        assert_eq!(edits.len(), MAX_PENDING_FRICTION_EDITS);
+        assert_eq!(edits.first().map(|edit| edit.0), Some(5));
+        assert_eq!(
+            edits.last().map(|edit| edit.0),
+            Some(MAX_PENDING_FRICTION_EDITS + 4)
+        );
     }
 
     #[test]

@@ -1,5 +1,5 @@
-# simbot control and safety configuration skeleton.
-# Gains and limits are placeholders pending M4/M5 calibration. The M2 robot
+# simbot control and safety configuration (M4 baseline).
+# Gains and limits are the validated M4 safe-primitive baseline. The M2 robot
 # model uses joint-specific actuator force ranges up to 60 Nm at the shoulders.
 
 [gains]
@@ -11,10 +11,16 @@ impedance_damping = 20.0
 [limits]
 max_joint_velocity_rad_s = 2.0
 max_actuator_torque_nm = 60.0
-max_action_rate_rad_s = 10.0
+max_action_rate_rad_s = 2.0
+max_ee_reach_m = 0.90
 
 [safety]
 max_contact_force_n = 30.0
+# Active skills pause when hand/cube contact reaches this force; release is
+# hysteretic at 85% and the value must stay below the severe fault limit.
+blocked_contact_force_n = 20.0
 max_penetration_m = 0.005
 max_cube_speed_m_s = 0.5
 state_timeout_ms = 100.0
+min_cube_height_m = 0.010
+max_skill_stall_ms = 2000.0

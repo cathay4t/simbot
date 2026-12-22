@@ -86,7 +86,7 @@ fn every_subcommand_has_help() {
 
 #[test]
 fn planned_commands_do_not_pretend_to_run() {
-    let cases: [&[&str]; 3] = [&["run"], &["solve", "--seed", "7"], &["eval"]];
+    let cases: [&[&str]; 2] = [&["solve", "--seed", "7"], &["eval"]];
 
     for args in cases {
         let output = simbot().args(args).output().expect("run stub");
@@ -101,6 +101,51 @@ fn planned_commands_do_not_pretend_to_run() {
             "stub output for {args:?} is unclear:\n{stderr}"
         );
     }
+}
+
+#[test]
+fn run_executes_safe_primitives_and_verifies_deterministic_replay() {
+    let output = simbot()
+        .current_dir(workspace_root())
+        .args(["run", "--verify-replay"])
+        .output()
+        .expect("run control primitives");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+
+    assert!(
+        output.status.success(),
+        "simbot run failed:\nstdout:\n{stdout}\nstderr:\n{stderr}"
+    );
+    assert!(stdout.contains("Mode: headless"), "{stdout}");
+    assert!(stdout.contains("tick_work_ms:"), "{stdout}");
+    assert!(stdout.contains("skills: completed=6 failed=0"), "{stdout}");
+    assert!(stdout.contains("Replay state hashes: MATCH"), "{stdout}");
+    assert!(stdout.contains("no-cheat: audit=true"), "{stdout}");
+    assert!(stdout.contains("cube_actuators=0"), "{stdout}");
+    assert!(stdout.contains("qpos_writes=0"), "{stdout}");
+    assert!(stdout.contains("Result: PASS"), "{stdout}");
+}
+
+#[test]
+fn run_paced_idle_reports_deadline_telemetry() {
+    let output = simbot()
+        .current_dir(workspace_root())
+        .args(["run", "--mode", "paced", "--idle-only", "--max-ticks", "3"])
+        .output()
+        .expect("run paced control loop");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+
+    assert!(
+        output.status.success(),
+        "simbot paced run failed:\nstdout:\n{stdout}\nstderr:\n{stderr}"
+    );
+    assert!(stdout.contains("Mode: paced"), "{stdout}");
+    assert!(stdout.contains("ticks=3"), "{stdout}");
+    assert!(stdout.contains("tick_work_ms:"), "{stdout}");
+    assert!(stdout.contains("paced_missed_ticks:"), "{stdout}");
+    assert!(stdout.contains("Result: PASS"), "{stdout}");
 }
 
 #[test]

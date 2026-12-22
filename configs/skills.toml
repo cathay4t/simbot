@@ -1,13 +1,34 @@
-# simbot skill manifest skeleton.
-# Entry poses and timeouts are placeholders pending M4/M5 calibration.
+# simbot trusted skill capability manifest.
+# Entry poses, bounded timeouts, and retry limits form the M4 Skill Layer
+# manifest; higher-level M5 manipulation skills run through the same manager.
 
 [defaults]
 timeout_s = 10.0
 max_retries = 1
 settle_time_s = 0.2
 
+[skills.home]
+timeout_s = 5.0
+max_retries = 1
+
+[skills.move_ee]
+timeout_s = 5.0
+max_retries = 1
+
+[skills.hand_open]
+timeout_s = 3.0
+max_retries = 1
+
+[skills.hand_close]
+timeout_s = 3.0
+max_retries = 1
+
+[skills.touch_cube]
+entry_pose = "open"
+timeout_s = 5.0
+max_retries = 1
+
 [skills.open]
-entry_pose = "home"
 timeout_s = 3.0
 max_retries = 1
 
@@ -44,4 +65,34 @@ max_retries = 1
 [skills.place_cube]
 entry_pose = "hold_cube"
 timeout_s = 6.0
+max_retries = 1
+
+[skills.stabilize]
+entry_pose = "hold_cube"
+timeout_s = 4.0
+max_retries = 1
+
+[skills.approach_layer]
+entry_pose = "stabilize"
+timeout_s = 4.0
+max_retries = 1
+
+[skills.grasp_layer]
+entry_pose = "approach_layer"
+timeout_s = 4.0
+max_retries = 1
+
+[skills.rotate_layer]
+entry_pose = "grasp_layer"
+timeout_s = 5.0
+max_retries = 1
+
+[skills.release_layer]
+entry_pose = "rotate_layer"
+timeout_s = 4.0
+max_retries = 1
+
+[skills.verify_layer]
+entry_pose = "release_layer"
+timeout_s = 4.0
 max_retries = 1

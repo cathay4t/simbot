@@ -1,0 +1,2526 @@
+//! Deterministic skill validation, sequencing, completion, timeout, retry,
+//! and blocked-motion handling.
+
+use std::collections::VecDeque;
+
+use thiserror::Error;
+
+use crate::{
+    config::{ControlLimits, SafetyConfig, SkillSpec, SkillsConfig},
+    contracts::{
+        ArmSide, EndEffectorPose, HandSynergy, PolicyCommand, SkillGoal,
+        SkillKind, SkillParams, SkillPhase, SkillStatus,
+    },
+    deepseek::protocol::{CubeOrientation, Face},
+    hands::synergy_joint_targets,
+    state::{ContactSummary, EndEffectorState, StateSnapshot},
+};
+
+const DEFAULT_HOME_TOLERANCE_M: f64 = 0.012;
+const DEFAULT_ORIENTATION_TOLERANCE_RAD: f64 = 0.08;
+const DEFAULT_HAND_TOLERANCE_RAD: f64 = 0.18;
+const DEFAULT_LAYER_TOLERANCE_RAD: f64 = 0.14;
+const DEFAULT_COMPLETION_TICKS: u32 = 5;
+const DEFAULT_PROGRESS_EPSILON: f64 = 1.0e-4;
+
+/// Runtime options for [`SkillManager`].
+#[derive(Debug, Clone, PartialEq)]
+pub struct SkillManagerOptions {
+    /// Nominal control period (seconds).
+    pub control_dt_s: f64,
+    /// Conservative wrist/palm reach bound from the robot base (m).
+    pub max_ee_reach_m: f64,
+    /// End-effector position completion tolerance (m).
+    pub position_tolerance_m: f64,
+    /// Palm orientation completion tolerance (rad).
+    pub orientation_tolerance_rad: f64,
+    /// Hand synergy completion tolerance (rad).
+    pub hand_tolerance_rad: f64,
+    /// Layer rotation completion tolerance (rad).
+    pub layer_tolerance_rad: f64,
+    /// Consecutive measured ticks required for completion.
+    pub completion_ticks: u32,
+    /// Time without physical progress before the stall watchdog fails.
+    pub max_stall_ms: f64,
+    /// Minimum cube-center height for a non-dropped cube (m).
+    pub min_cube_height_m: f64,
+    /// Maximum cube speed accepted when starting a hold (m/s).
+    pub max_cube_speed_m_s: f64,
+    /// Ticks spent holding open/release targets during safe unwind.
+    pub unwind_ticks: u32,
+    /// Minimum error improvement accepted as physical progress.
+    pub progress_epsilon: f64,
+}
+
+impl Default for SkillManagerOptions {
+    fn default() -> Self {
+        Self {
+            control_dt_s: 0.02,
+            max_ee_reach_m: 0.90,
+            position_tolerance_m: DEFAULT_HOME_TOLERANCE_M,
+            orientation_tolerance_rad: DEFAULT_ORIENTATION_TOLERANCE_RAD,
+            hand_tolerance_rad: DEFAULT_HAND_TOLERANCE_RAD,
+            layer_tolerance_rad: DEFAULT_LAYER_TOLERANCE_RAD,
+            completion_ticks: DEFAULT_COMPLETION_TICKS,
+            max_stall_ms: 2000.0,
+            min_cube_height_m: 0.010,
+            max_cube_speed_m_s: 0.5,
+            unwind_ticks: 25,
+            progress_epsilon: DEFAULT_PROGRESS_EPSILON,
+        }
+    }
+}
+
+impl SkillManagerOptions {
+    /// Build options from checked-in control, safety, and skill defaults.
+    pub fn from_config(
+        control: &ControlLimits,
+        safety: &SafetyConfig,
+        skills: &SkillsConfig,
+        control_dt_s: f64,
+    ) -> Self {
+        let settle_s = skills.defaults.settle_time_s;
+        Self {
+            control_dt_s,
+            max_ee_reach_m: control.max_ee_reach_m,
+            position_tolerance_m: DEFAULT_HOME_TOLERANCE_M,
+            orientation_tolerance_rad: DEFAULT_ORIENTATION_TOLERANCE_RAD,
+            hand_tolerance_rad: DEFAULT_HAND_TOLERANCE_RAD,
+            layer_tolerance_rad: DEFAULT_LAYER_TOLERANCE_RAD,
+            completion_ticks: DEFAULT_COMPLETION_TICKS,
+            max_stall_ms: safety.max_skill_stall_ms,
+            min_cube_height_m: safety.min_cube_height_m,
+            max_cube_speed_m_s: safety.max_cube_speed_m_s,
+            unwind_ticks: ((settle_s / control_dt_s).ceil() as u32).max(25),
+            progress_epsilon: DEFAULT_PROGRESS_EPSILON,
+        }
+    }
+}
+
+/// Why a skill goal was rejected before execution.
+#[derive(Debug, Error, Clone, PartialEq)]
+pub enum SkillError {
+    /// No trusted manifest entry exists for the requested skill.
+    #[error("skill `{0}` is not present in the trusted manifest")]
+    UnknownCapability(String),
+    /// Typed parameters do not match the requested skill.
+    #[error("parameters do not match skill `{skill:?}`: {reason}")]
+    ParameterMismatch {
+        /// Requested skill.
+        skill: SkillKind,
+        /// Specific mismatch.
+        reason: String,
+    },
+    /// A parameter violates a finite or conservative bound.
+    #[error("invalid `{field}`: {reason}")]
+    InvalidParameter {
+        /// Parameter field.
+        field: String,
+        /// Bound violated.
+        reason: String,
+    },
+    /// TTL is zero or exceeds the supported range.
+    #[error("invalid skill TTL: {0} ms")]
+    InvalidTtl(u64),
+    /// A measured precondition failed.
+    #[error("precondition failed: {0}")]
+    Precondition(String),
+    /// The same goal id is already active or queued.
+    #[error("skill goal id {0} is already active or queued")]
+    DuplicateGoalId(u64),
+    /// Stop/fault priority refuses new motion.
+    #[error("motion is stopped: {0}")]
+    Stopped(String),
+}
+
+/// Failure that caused a skill to unwind, retry, or stop.
+#[derive(Debug, Clone, PartialEq)]
+pub enum SkillFailure {
+    /// Goal lifetime expired.
+    TtlExpired {
+        /// Configured TTL in milliseconds.
+        ttl_ms: u64,
+    },
+    /// Manifest execution timeout expired.
+    Timeout {
+        /// Timeout in milliseconds.
+        timeout_ms: f64,
+    },
+    /// Measured error stopped improving for the configured stall interval.
+    Stalled {
+        /// Time without progress in milliseconds.
+        stalled_ms: f64,
+    },
+    /// Explicit stop/fault priority preempted the goal.
+    Stopped(String),
+}
+
+/// Measured evidence attached to a skill status event.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct SkillEvidence {
+    /// Completion predicate was evaluated from measured state.
+    pub measured: bool,
+    /// Consecutive measured ticks satisfying the completion predicate.
+    pub completion_ticks: u32,
+    /// Progress in `0.0..=1.0`.
+    pub progress: f64,
+    /// Current end-effector position error (m), when applicable.
+    pub position_error_m: Option<f64>,
+    /// Current orientation error (rad), when applicable.
+    pub orientation_error_rad: Option<f64>,
+    /// Cube is supported by the passive table/floor.
+    pub cube_supported: Option<bool>,
+    /// Active hand/cube contacts.
+    pub hand_cube_contacts: usize,
+    /// Maximum active contact force (N).
+    pub max_contact_force_n: f64,
+    /// Total blocked duration excluded from timeout accounting (ms).
+    pub blocked_ms: u64,
+    /// A measured pose re-anchor occurred after blocked motion released.
+    pub reanchored: bool,
+    /// A safe open/release unwind is required or underway.
+    pub unwind_required: bool,
+    /// Number of prior failed attempts.
+    pub retries: u32,
+}
+
+/// One status transition emitted by the Skill Layer.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SkillEvent {
+    /// Monotonic event sequence.
+    pub sequence: u64,
+    /// Goal id.
+    pub goal_id: u64,
+    /// Skill kind.
+    pub skill: SkillKind,
+    /// Lifecycle status.
+    pub status: SkillStatus,
+    /// Phase at the time of the event.
+    pub phase: SkillPhase,
+    /// One-based attempt number.
+    pub attempt: u32,
+    /// Effective active time since this attempt started (ms).
+    pub elapsed_ms: u64,
+    /// Progress at the time of the event.
+    pub progress: f64,
+    /// Failure/retry reason, when applicable.
+    pub failure: Option<SkillFailure>,
+    /// Measured evidence.
+    pub evidence: SkillEvidence,
+}
+
+/// Output of one skill-manager control tick.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SkillStep {
+    /// Command for the control policy, if a skill is active.
+    pub command: Option<PolicyCommand>,
+    /// Events emitted during this tick.
+    pub events: Vec<SkillEvent>,
+}
+
+#[derive(Debug, Clone)]
+struct UnwindPlan {
+    remaining_ticks: u32,
+    retry_after: bool,
+}
+
+#[derive(Debug, Clone)]
+struct ActiveSkill {
+    goal: SkillGoal,
+    spec: SkillSpec,
+    attempt: u32,
+    accepted_at_ms: u64,
+    started_at_ms: u64,
+    blocked_total_ms: u64,
+    blocked_since_ms: Option<u64>,
+    reanchor_pending: bool,
+    last_progress_elapsed_ms: u64,
+    best_error: f64,
+    completion_ticks: u32,
+    phase: SkillPhase,
+    start_hinge_angle_rad: Option<f64>,
+    unwind: Option<UnwindPlan>,
+    last_measured_evidence: SkillEvidence,
+}
+
+impl ActiveSkill {
+    fn new(
+        goal: SkillGoal,
+        spec: SkillSpec,
+        accepted_at_ms: u64,
+        started_at_ms: u64,
+        snapshot: &StateSnapshot,
+    ) -> Self {
+        let phase = initial_phase(&goal.skill);
+        let start_hinge_angle_rad = face_from_goal(&goal.params)
+            .and_then(|face| snapshot.hinge_angle_rad(face));
+        Self {
+            goal,
+            spec,
+            attempt: 1,
+            accepted_at_ms,
+            started_at_ms,
+            blocked_total_ms: 0,
+            blocked_since_ms: None,
+            reanchor_pending: false,
+            last_progress_elapsed_ms: 0,
+            best_error: f64::INFINITY,
+            completion_ticks: 0,
+            phase,
+            start_hinge_angle_rad,
+            unwind: None,
+            last_measured_evidence: SkillEvidence::default(),
+        }
+    }
+
+    fn active_elapsed_ms(&self, now_ms: u64) -> u64 {
+        let total = now_ms.saturating_sub(self.started_at_ms);
+        let current_block = self
+            .blocked_since_ms
+            .map(|start| now_ms.saturating_sub(start))
+            .unwrap_or(0);
+        total
+            .saturating_sub(self.blocked_total_ms)
+            .saturating_sub(current_block)
+    }
+
+    fn ttl_elapsed_ms(&self, now_ms: u64) -> u64 {
+        let total = now_ms.saturating_sub(self.accepted_at_ms);
+        let current_block = self
+            .blocked_since_ms
+            .map(|start| now_ms.saturating_sub(start))
+            .unwrap_or(0);
+        total
+            .saturating_sub(self.blocked_total_ms)
+            .saturating_sub(current_block)
+    }
+}
+
+#[derive(Debug, Clone)]
+struct QueuedGoal {
+    goal: SkillGoal,
+    accepted_at_ms: u64,
+}
+
+/// Deterministic executive for M4 skill goals.
+#[derive(Debug, Clone)]
+pub struct SkillManager {
+    skills: SkillsConfig,
+    options: SkillManagerOptions,
+    active: Option<ActiveSkill>,
+    queue: VecDeque<QueuedGoal>,
+    event_sequence: u64,
+    events: Vec<SkillEvent>,
+    stop_reason: Option<String>,
+    robot_faulted: bool,
+    cube_held: bool,
+    rotation_anchor: Option<(Face, f64)>,
+    rotation_expected_deg: i16,
+    last_reanchor: Option<[Option<EndEffectorPose>; 2]>,
+}
+
+impl SkillManager {
+    /// Construct a manager from a trusted skill manifest.
+    pub fn new(skills: SkillsConfig, options: SkillManagerOptions) -> Self {
+        Self {
+            skills,
+            options,
+            active: None,
+            queue: VecDeque::new(),
+            event_sequence: 0,
+            events: Vec::new(),
+            stop_reason: None,
+            robot_faulted: false,
+            cube_held: false,
+            rotation_anchor: None,
+            rotation_expected_deg: 0,
+            last_reanchor: None,
+        }
+    }
+
+    /// Construct a manager using the checked-in runtime configuration.
+    pub fn from_config(
+        skills: SkillsConfig,
+        control: &ControlLimits,
+        safety: &SafetyConfig,
+        control_dt_s: f64,
+    ) -> Self {
+        let options = SkillManagerOptions::from_config(
+            control,
+            safety,
+            &skills,
+            control_dt_s,
+        );
+        Self::new(skills, options)
+    }
+
+    /// Set whether an external controller reports the robot faulted.
+    pub fn set_robot_faulted(&mut self, faulted: bool) {
+        self.robot_faulted = faulted;
+    }
+
+    /// Set whether a bimanual hold has already been established.
+    pub fn set_cube_held(&mut self, held: bool) {
+        self.cube_held = held;
+    }
+
+    /// Clear carried layer-turn baselines after an explicit recovery.
+    pub fn clear_rotation_history(&mut self) {
+        self.rotation_anchor = None;
+        self.rotation_expected_deg = 0;
+    }
+
+    /// Goal id of the active skill, if any.
+    pub fn active_goal_id(&self) -> Option<u64> {
+        self.active.as_ref().map(|active| active.goal.id)
+    }
+
+    /// Number of goals waiting behind the active goal.
+    pub fn queued_goals(&self) -> usize {
+        self.queue.len()
+    }
+
+    /// True when no skill is active or queued.
+    pub fn is_idle(&self) -> bool {
+        self.active.is_none() && self.queue.is_empty()
+    }
+
+    /// Measured end-effector pose captured when the last block released.
+    pub fn last_reanchor(&self) -> Option<&[Option<EndEffectorPose>; 2]> {
+        self.last_reanchor.as_ref()
+    }
+
+    /// Take and clear all emitted events.
+    pub fn drain_events(&mut self) -> Vec<SkillEvent> {
+        std::mem::take(&mut self.events)
+    }
+
+    /// Acquire stop priority. Any active goal is failed and queued goals are
+    /// rejected; until [`Self::clear_stop`], new motion goals are refused.
+    pub fn request_stop(
+        &mut self,
+        reason: impl Into<String>,
+        now_ms: u64,
+    ) -> Vec<SkillEvent> {
+        let reason = reason.into();
+        self.stop_reason = Some(reason.clone());
+        self.cube_held = false;
+        self.rotation_anchor = None;
+        self.rotation_expected_deg = 0;
+        let mut emitted = Vec::new();
+        if let Some(active) = self.active.take() {
+            let elapsed_ms = active.active_elapsed_ms(now_ms);
+            emitted.push(self.emit(
+                &active.goal,
+                SkillStatus::Failed,
+                active.phase,
+                active.attempt,
+                elapsed_ms,
+                Some(SkillFailure::Stopped(reason.clone())),
+                evidence_for(&active, false, true),
+            ));
+        }
+        while let Some(goal) = self.queue.pop_front() {
+            emitted.push(self.emit(
+                &goal.goal,
+                SkillStatus::Rejected,
+                initial_phase(&goal.goal.skill),
+                1,
+                0,
+                Some(SkillFailure::Stopped(reason.clone())),
+                SkillEvidence::default(),
+            ));
+        }
+        self.events.extend(emitted.iter().cloned());
+        emitted
+    }
+
+    /// Clear a previously latched stop only through this explicit call.
+    pub fn clear_stop(&mut self) {
+        self.stop_reason = None;
+    }
+
+    /// Pause or release motion. Paused time is excluded from timeout and
+    /// stall accounting; release schedules a measured pose re-anchor.
+    pub fn set_motion_blocked(&mut self, blocked: bool, now_ms: u64) {
+        let paused_event = if blocked {
+            self.active.as_mut().and_then(|active| {
+                if active.blocked_since_ms.is_some() {
+                    return None;
+                }
+                active.blocked_since_ms = Some(now_ms);
+                active.reanchor_pending = false;
+                active.phase = SkillPhase::PausedBlocked;
+                let mut evidence = evidence_for(active, true, false);
+                evidence.progress = 0.0;
+                Some((
+                    active.goal.clone(),
+                    active.attempt,
+                    active.active_elapsed_ms(now_ms),
+                    evidence,
+                ))
+            })
+        } else {
+            None
+        };
+        if blocked {
+            if let Some((goal, attempt, elapsed_ms, evidence)) = paused_event {
+                let event = self.emit(
+                    &goal,
+                    SkillStatus::Running,
+                    SkillPhase::PausedBlocked,
+                    attempt,
+                    elapsed_ms,
+                    None,
+                    evidence,
+                );
+                self.events.push(event);
+            }
+        } else if let Some(active) = self.active.as_mut()
+            && let Some(started) = active.blocked_since_ms.take()
+        {
+            active.blocked_total_ms = active
+                .blocked_total_ms
+                .saturating_add(now_ms.saturating_sub(started));
+            active.reanchor_pending = true;
+        }
+    }
+
+    /// Validate and enqueue a goal.
+    pub fn submit(
+        &mut self,
+        goal: SkillGoal,
+        now_ms: u64,
+        snapshot: &StateSnapshot,
+    ) -> Result<SkillEvent, SkillError> {
+        let validation = self.validate_goal(&goal, snapshot, now_ms, true);
+        if let Err(error) = validation {
+            let event = self.emit(
+                &goal,
+                SkillStatus::Rejected,
+                initial_phase(&goal.skill),
+                1,
+                0,
+                Some(SkillFailure::Stopped(error.to_string())),
+                SkillEvidence::default(),
+            );
+            self.events.push(event);
+            return Err(error);
+        }
+        let spec = self
+            .skills
+            .skills
+            .get(goal.skill.manifest_name())
+            .expect("validated manifest entry")
+            .clone();
+        if self
+            .active
+            .as_ref()
+            .is_some_and(|active| active.goal.id == goal.id)
+            || self.queue.iter().any(|queued| queued.goal.id == goal.id)
+        {
+            return Err(SkillError::DuplicateGoalId(goal.id));
+        }
+        let accepted_event = self.emit(
+            &goal,
+            SkillStatus::Accepted,
+            initial_phase(&goal.skill),
+            1,
+            0,
+            None,
+            SkillEvidence::default(),
+        );
+        self.events.push(accepted_event.clone());
+        if self.active.is_none() {
+            self.active =
+                Some(self.start_active(goal, spec, now_ms, now_ms, snapshot));
+            let active = self.active.as_ref().expect("just activated");
+            let goal = active.goal.clone();
+            let phase = active.phase;
+            let attempt = active.attempt;
+            let running = self.emit(
+                &goal,
+                SkillStatus::Running,
+                phase,
+                attempt,
+                0,
+                None,
+                SkillEvidence::default(),
+            );
+            self.events.push(running);
+        } else {
+            self.queue.push_back(QueuedGoal {
+                goal,
+                accepted_at_ms: now_ms,
+            });
+        }
+        Ok(accepted_event)
+    }
+
+    fn validate_goal(
+        &self,
+        goal: &SkillGoal,
+        snapshot: &StateSnapshot,
+        _now_ms: u64,
+        include_queued: bool,
+    ) -> Result<(), SkillError> {
+        if let Some(reason) = &self.stop_reason {
+            return Err(SkillError::Stopped(reason.clone()));
+        }
+        if self.robot_faulted {
+            return Err(SkillError::Precondition(
+                "robot is faulted; explicit clear required".to_owned(),
+            ));
+        }
+        if goal.ttl_ms == 0 || goal.ttl_ms > 24 * 60 * 60 * 1000 {
+            return Err(SkillError::InvalidTtl(goal.ttl_ms));
+        }
+        let name = goal.skill.manifest_name();
+        let Some(spec) = self.skills.skills.get(name) else {
+            return Err(SkillError::UnknownCapability(name.to_owned()));
+        };
+        if !spec.timeout_s.is_finite() || spec.timeout_s <= 0.0 {
+            return Err(SkillError::InvalidParameter {
+                field: format!("skills.{name}.timeout_s"),
+                reason: "must be finite and greater than zero".to_owned(),
+            });
+        }
+        if !snapshot.finite {
+            return Err(SkillError::Precondition(
+                "state snapshot contains non-finite values".to_owned(),
+            ));
+        }
+        if snapshot.robot.is_none() {
+            return Err(SkillError::Precondition(
+                "robot state is unavailable".to_owned(),
+            ));
+        }
+        let cube_present =
+            snapshot.cube.position_m.iter().all(|v| v.is_finite())
+                && snapshot.cube.position_m[2]
+                    >= self.options.min_cube_height_m;
+        if !cube_present {
+            return Err(SkillError::Precondition(
+                "cube is absent or below the drop threshold".to_owned(),
+            ));
+        }
+        validate_params(goal, &self.options)?;
+        let projected_held = self.projected_cube_held(snapshot, include_queued);
+        let hand_contacts = hand_cube_contact_count(snapshot);
+        if matches!(
+            goal.skill,
+            SkillKind::Stabilize
+                | SkillKind::ApproachLayer
+                | SkillKind::GraspLayer
+                | SkillKind::RotateLayer
+                | SkillKind::ReleaseLayer
+                | SkillKind::VerifyLayer
+        ) && !projected_held
+            && hand_contacts < 2
+        {
+            return Err(SkillError::Precondition(
+                "layer skill requires cube held by both hands".to_owned(),
+            ));
+        }
+        if matches!(
+            goal.skill,
+            SkillKind::MoveEe | SkillKind::HandClose | SkillKind::TouchCube
+        ) && (projected_held || hand_contacts > 0)
+        {
+            return Err(SkillError::Precondition(
+                "hands are not free to start this skill".to_owned(),
+            ));
+        }
+        if matches!(goal.skill, SkillKind::HoldCube)
+            && snapshot.cube_speed_m_s() > self.options.max_cube_speed_m_s
+        {
+            return Err(SkillError::Precondition(
+                "cube is moving too fast to initiate hold".to_owned(),
+            ));
+        }
+        if let SkillParams::TouchCube { target, .. } = &goal.params {
+            let distance =
+                distance3(target.position_m, snapshot.cube.position_m);
+            if distance > 0.25 {
+                return Err(SkillError::Precondition(format!(
+                    "touch target is {distance:.3} m from the cube"
+                )));
+            }
+        }
+        Ok(())
+    }
+
+    fn projected_cube_held(
+        &self,
+        snapshot: &StateSnapshot,
+        include_queued: bool,
+    ) -> bool {
+        let mut held = self.cube_held || hand_cube_contact_count(snapshot) >= 2;
+        let apply = |held: &mut bool, skill: SkillKind| match skill {
+            SkillKind::HoldCube => *held = true,
+            SkillKind::Home | SkillKind::PlaceCube | SkillKind::HandOpen => {
+                *held = false;
+            }
+            _ => {}
+        };
+        if let Some(active) = &self.active {
+            apply(&mut held, active.goal.skill);
+        }
+        if include_queued {
+            for queued in &self.queue {
+                apply(&mut held, queued.goal.skill);
+            }
+        }
+        held
+    }
+
+    /// Advance one control tick.
+    pub fn step(&mut self, now_ms: u64, snapshot: &StateSnapshot) -> SkillStep {
+        let mut events = Vec::new();
+        if self.active.is_none() {
+            self.activate_next(now_ms, snapshot, &mut events);
+        }
+        let Some(active) = self.active.as_ref() else {
+            return SkillStep {
+                command: None,
+                events,
+            };
+        };
+        let goal = active.goal.clone();
+        let skill_id = goal.id;
+        let seq = snapshot.sequence;
+        let dt_ms = self.options.control_dt_s * 1000.0;
+
+        if active.unwind.is_some() {
+            let done = self.step_unwind(now_ms, &mut events);
+            let command = if done {
+                None
+            } else {
+                Some(self.unwind_command(skill_id, seq))
+            };
+            return SkillStep { command, events };
+        }
+
+        if active.blocked_since_ms.is_some() {
+            let active = self.active.as_ref().expect("active checked");
+            let command = self.policy_command_for(
+                active,
+                snapshot,
+                seq,
+                now_ms,
+                true,
+                SkillPhase::PausedBlocked,
+            );
+            return SkillStep {
+                command: Some(command),
+                events,
+            };
+        }
+
+        let reanchor = self
+            .active
+            .as_mut()
+            .filter(|active| active.reanchor_pending)
+            .map(|active| {
+                active.reanchor_pending = false;
+                active.completion_ticks = 0;
+                active.best_error = f64::INFINITY;
+                active.last_progress_elapsed_ms =
+                    active.active_elapsed_ms(now_ms);
+                active.phase = initial_phase(&active.goal.skill);
+                let elapsed = active.active_elapsed_ms(now_ms);
+                let mut evidence = evidence_for(
+                    active,
+                    true,
+                    active.phase == SkillPhase::Unwind,
+                );
+                evidence.reanchored = true;
+                (
+                    active.goal.clone(),
+                    active.phase,
+                    active.attempt,
+                    elapsed,
+                    evidence,
+                )
+            });
+        if let Some((goal, phase, attempt, elapsed, evidence)) = reanchor {
+            self.last_reanchor = Some(measured_ee_poses(snapshot));
+            events.push(self.emit(
+                &goal,
+                SkillStatus::Running,
+                phase,
+                attempt,
+                elapsed,
+                None,
+                evidence,
+            ));
+        }
+
+        let active = self.active.as_ref().expect("active checked");
+        let elapsed_ms = active.active_elapsed_ms(now_ms);
+        let ttl_elapsed_ms = active.ttl_elapsed_ms(now_ms);
+        let ttl_ms = active.goal.ttl_ms;
+        let timeout_ms = active.spec.timeout_s * 1000.0;
+
+        if ttl_ms <= ttl_elapsed_ms {
+            self.begin_failure(
+                SkillFailure::TtlExpired { ttl_ms },
+                now_ms,
+                &mut events,
+            );
+            return self.post_failure_step(seq, events);
+        }
+        if elapsed_ms as f64 >= timeout_ms {
+            self.begin_failure(
+                SkillFailure::Timeout { timeout_ms },
+                now_ms,
+                &mut events,
+            );
+            return self.post_failure_step(seq, events);
+        }
+
+        let measurement = measure_completion(active, snapshot, &self.options);
+        self.active
+            .as_mut()
+            .expect("active exists")
+            .last_measured_evidence = measurement.evidence.clone();
+        let stalled_ms = {
+            let active_mut = self.active.as_mut().expect("active exists");
+            if measurement.error + self.options.progress_epsilon
+                < active_mut.best_error
+            {
+                active_mut.best_error = measurement.error;
+                active_mut.last_progress_elapsed_ms = elapsed_ms;
+            }
+            let stalled = elapsed_ms
+                .saturating_sub(active_mut.last_progress_elapsed_ms)
+                as f64;
+            (stalled >= self.options.max_stall_ms && !measurement.complete)
+                .then_some(stalled)
+        };
+        if let Some(stalled_ms) = stalled_ms {
+            self.begin_failure(
+                SkillFailure::Stalled { stalled_ms },
+                now_ms,
+                &mut events,
+            );
+            return self.post_failure_step(seq, events);
+        }
+
+        let mut evidence = measurement.evidence.clone();
+        evidence.progress = measurement.progress;
+        if measurement.complete {
+            let active_mut = self.active.as_mut().expect("active exists");
+            active_mut.completion_ticks =
+                active_mut.completion_ticks.saturating_add(1);
+            let ticks = active_mut.completion_ticks;
+            evidence.completion_ticks = ticks;
+            if ticks >= self.options.completion_ticks {
+                let active = self.active.take().expect("active exists");
+                match active.goal.skill {
+                    SkillKind::HoldCube => {
+                        self.cube_held = true;
+                        self.clear_rotation_history();
+                    }
+                    SkillKind::Home
+                    | SkillKind::PlaceCube
+                    | SkillKind::HandOpen
+                    | SkillKind::HandClose
+                    | SkillKind::MoveEe
+                    | SkillKind::TouchCube => {
+                        self.cube_held = false;
+                        self.clear_rotation_history();
+                    }
+                    SkillKind::ReorientCube => {
+                        self.clear_rotation_history();
+                    }
+                    SkillKind::RotateLayer => {
+                        if let SkillParams::RotateLayer {
+                            face,
+                            angle_deg,
+                            ..
+                        } = &active.goal.params
+                        {
+                            if self.rotation_anchor.is_some_and(
+                                |(anchor_face, _)| anchor_face == *face,
+                            ) {
+                                self.rotation_expected_deg = self
+                                    .rotation_expected_deg
+                                    .saturating_add(*angle_deg);
+                            } else {
+                                self.rotation_anchor = active
+                                    .start_hinge_angle_rad
+                                    .map(|angle| (*face, angle));
+                                self.rotation_expected_deg = *angle_deg;
+                            }
+                        }
+                    }
+                    SkillKind::VerifyLayer => {
+                        self.clear_rotation_history();
+                    }
+                    _ => {}
+                }
+                let done = self.emit(
+                    &active.goal,
+                    SkillStatus::Done,
+                    SkillPhase::Verify,
+                    active.attempt,
+                    elapsed_ms,
+                    None,
+                    evidence,
+                );
+                events.push(done);
+                return SkillStep {
+                    command: None,
+                    events,
+                };
+            }
+            if active_mut.phase != SkillPhase::Verify {
+                let active_mut = self.active.as_mut().expect("active exists");
+                active_mut.phase = SkillPhase::Verify;
+                let goal = active_mut.goal.clone();
+                let attempt = active_mut.attempt;
+                let verifying = self.emit(
+                    &goal,
+                    SkillStatus::Running,
+                    SkillPhase::Verify,
+                    attempt,
+                    elapsed_ms,
+                    None,
+                    evidence,
+                );
+                events.push(verifying);
+            }
+        } else if let Some(active_mut) = self.active.as_mut() {
+            active_mut.completion_ticks = 0;
+        }
+
+        let active = self.active.as_ref().expect("active exists");
+        let command = self.policy_command_for(
+            active,
+            snapshot,
+            seq,
+            now_ms,
+            false,
+            active.phase,
+        );
+        let _ = dt_ms;
+        SkillStep {
+            command: Some(command),
+            events,
+        }
+    }
+
+    fn post_failure_step(
+        &mut self,
+        seq: u64,
+        mut events: Vec<SkillEvent>,
+    ) -> SkillStep {
+        let Some(active) = self.active.as_ref() else {
+            return SkillStep {
+                command: None,
+                events,
+            };
+        };
+        let command = if active.unwind.is_some() {
+            Some(self.unwind_command(active.goal.id, seq))
+        } else {
+            None
+        };
+        let _ = &mut events;
+        SkillStep { command, events }
+    }
+
+    fn begin_failure(
+        &mut self,
+        failure: SkillFailure,
+        now_ms: u64,
+        events: &mut Vec<SkillEvent>,
+    ) {
+        let Some(mut active) = self.active.take() else {
+            return;
+        };
+        self.cube_held = false;
+        let retry_after = active.attempt <= active.spec.max_retries;
+        let elapsed_ms = active.active_elapsed_ms(now_ms);
+        let unwind_ticks = self.options.unwind_ticks;
+        if retry_after {
+            active.attempt = active.attempt.saturating_add(1);
+            let mut evidence = active.last_measured_evidence.clone();
+            evidence.unwind_required = true;
+            evidence.retries = active.attempt.saturating_sub(1);
+            let goal = active.goal.clone();
+            let attempt = active.attempt;
+            events.push(self.emit(
+                &goal,
+                SkillStatus::Running,
+                SkillPhase::Unwind,
+                attempt,
+                elapsed_ms,
+                Some(failure.clone()),
+                evidence,
+            ));
+            active.phase = SkillPhase::Unwind;
+            active.unwind = Some(UnwindPlan {
+                remaining_ticks: unwind_ticks,
+                retry_after,
+            });
+        } else {
+            let mut evidence = active.last_measured_evidence.clone();
+            evidence.unwind_required = true;
+            evidence.retries = active.attempt.saturating_sub(1);
+            let goal = active.goal.clone();
+            let attempt = active.attempt;
+            events.push(self.emit(
+                &goal,
+                SkillStatus::Failed,
+                SkillPhase::Unwind,
+                attempt,
+                elapsed_ms,
+                Some(failure.clone()),
+                evidence,
+            ));
+            active.phase = SkillPhase::Unwind;
+            active.unwind = Some(UnwindPlan {
+                remaining_ticks: unwind_ticks,
+                retry_after,
+            });
+        }
+        self.active = Some(active);
+        if unwind_ticks == 0 {
+            self.finish_unwind(now_ms, events);
+        }
+    }
+
+    fn step_unwind(
+        &mut self,
+        now_ms: u64,
+        events: &mut Vec<SkillEvent>,
+    ) -> bool {
+        let Some(active) = self.active.as_mut() else {
+            return true;
+        };
+        let Some(unwind) = active.unwind.as_mut() else {
+            return true;
+        };
+        if unwind.remaining_ticks > 1 {
+            unwind.remaining_ticks -= 1;
+            return false;
+        }
+        unwind.remaining_ticks = 1;
+        self.finish_unwind(now_ms, events);
+        true
+    }
+
+    fn finish_unwind(&mut self, now_ms: u64, _events: &mut Vec<SkillEvent>) {
+        let Some(active) = self.active.as_mut() else {
+            return;
+        };
+        let Some(unwind) = active.unwind.take() else {
+            return;
+        };
+        if unwind.retry_after {
+            active.started_at_ms = now_ms;
+            active.blocked_total_ms = 0;
+            active.blocked_since_ms = None;
+            active.reanchor_pending = false;
+            active.last_progress_elapsed_ms = 0;
+            active.best_error = f64::INFINITY;
+            active.completion_ticks = 0;
+            active.phase = initial_phase(&active.goal.skill);
+        } else {
+            self.active = None;
+        }
+    }
+
+    fn unwind_command(&self, skill_id: u64, seq: u64) -> PolicyCommand {
+        let ttl_ticks = self.options.unwind_ticks.max(1);
+        PolicyCommand {
+            seq,
+            skill_id,
+            phase: SkillPhase::Unwind,
+            target_ee: [None, None],
+            target_hand: [HandSynergy::Open; 2],
+            desired_velocity: [0.0; 6],
+            ttl_ticks,
+            paused: true,
+        }
+    }
+
+    fn policy_command_for(
+        &self,
+        active: &ActiveSkill,
+        snapshot: &StateSnapshot,
+        seq: u64,
+        now_ms: u64,
+        paused: bool,
+        phase: SkillPhase,
+    ) -> PolicyCommand {
+        let (target_ee, target_hand) = policy_targets(&active.goal.params);
+        let remaining_ms = active
+            .goal
+            .ttl_ms
+            .saturating_sub(active.ttl_elapsed_ms(now_ms));
+        let dt_ms = (self.options.control_dt_s * 1000.0).max(1.0);
+        let ttl_ticks = ((remaining_ms as f64 / dt_ms).ceil() as u64).max(1);
+        let _ = snapshot;
+        PolicyCommand {
+            seq,
+            skill_id: active.goal.id,
+            phase,
+            target_ee,
+            target_hand,
+            desired_velocity: [0.0; 6],
+            ttl_ticks: ttl_ticks.min(u64::from(u32::MAX)) as u32,
+            paused,
+        }
+    }
+
+    fn activate_next(
+        &mut self,
+        now_ms: u64,
+        snapshot: &StateSnapshot,
+        events: &mut Vec<SkillEvent>,
+    ) {
+        if self.active.is_some() {
+            return;
+        }
+        while let Some(queued) = self.queue.pop_front() {
+            let goal = queued.goal;
+            if let Err(error) =
+                self.validate_goal(&goal, snapshot, now_ms, false)
+            {
+                let reject = self.emit(
+                    &goal,
+                    SkillStatus::Rejected,
+                    initial_phase(&goal.skill),
+                    1,
+                    now_ms.saturating_sub(queued.accepted_at_ms),
+                    Some(SkillFailure::Stopped(error.to_string())),
+                    SkillEvidence::default(),
+                );
+                events.push(reject);
+                continue;
+            }
+            let Some(spec) =
+                self.skills.skills.get(goal.skill.manifest_name()).cloned()
+            else {
+                let reject = self.emit(
+                    &goal,
+                    SkillStatus::Rejected,
+                    initial_phase(&goal.skill),
+                    1,
+                    now_ms.saturating_sub(queued.accepted_at_ms),
+                    Some(SkillFailure::Stopped(
+                        "capability disappeared from manifest".to_owned(),
+                    )),
+                    SkillEvidence::default(),
+                );
+                events.push(reject);
+                continue;
+            };
+            let active = self.start_active(
+                goal,
+                spec,
+                queued.accepted_at_ms,
+                now_ms,
+                snapshot,
+            );
+            let running = self.emit(
+                &active.goal,
+                SkillStatus::Running,
+                active.phase,
+                active.attempt,
+                0,
+                None,
+                SkillEvidence::default(),
+            );
+            events.push(running);
+            self.active = Some(active);
+            return;
+        }
+    }
+
+    fn start_active(
+        &mut self,
+        goal: SkillGoal,
+        spec: SkillSpec,
+        accepted_at_ms: u64,
+        started_at_ms: u64,
+        snapshot: &StateSnapshot,
+    ) -> ActiveSkill {
+        let mut active = ActiveSkill::new(
+            goal,
+            spec,
+            accepted_at_ms,
+            started_at_ms,
+            snapshot,
+        );
+        match &active.goal.params {
+            SkillParams::RotateLayer { face, .. } => {
+                let face = *face;
+                if !matches!(
+                    self.rotation_anchor,
+                    Some((anchor_face, _)) if anchor_face == face
+                ) {
+                    self.rotation_anchor = snapshot
+                        .hinge_angle_rad(face)
+                        .map(|angle| (face, angle));
+                    self.rotation_expected_deg = 0;
+                }
+            }
+            SkillParams::VerifyLayer { face, .. } => {
+                active.start_hinge_angle_rad =
+                    self.rotation_anchor.and_then(|(anchor_face, angle)| {
+                        (anchor_face == *face).then_some(angle)
+                    });
+            }
+            _ => {}
+        }
+        active
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn emit(
+        &mut self,
+        goal: &SkillGoal,
+        status: SkillStatus,
+        phase: SkillPhase,
+        attempt: u32,
+        elapsed_ms: u64,
+        failure: Option<SkillFailure>,
+        evidence: SkillEvidence,
+    ) -> SkillEvent {
+        self.event_sequence += 1;
+        SkillEvent {
+            sequence: self.event_sequence,
+            goal_id: goal.id,
+            skill: goal.skill,
+            status,
+            phase,
+            attempt,
+            elapsed_ms,
+            progress: evidence.progress,
+            failure,
+            evidence,
+        }
+    }
+}
+
+fn initial_phase(skill: &SkillKind) -> SkillPhase {
+    match skill {
+        SkillKind::Home
+        | SkillKind::MoveEe
+        | SkillKind::TouchCube
+        | SkillKind::ApproachLayer => SkillPhase::Approach,
+        SkillKind::HandOpen => SkillPhase::Execute,
+        SkillKind::HandClose | SkillKind::GraspLayer => SkillPhase::Grasp,
+        SkillKind::HoldCube | SkillKind::Stabilize => SkillPhase::Hold,
+        SkillKind::RotateLayer | SkillKind::ReorientCube => SkillPhase::Execute,
+        SkillKind::ReleaseLayer | SkillKind::PlaceCube => SkillPhase::Release,
+        SkillKind::VerifyLayer => SkillPhase::Verify,
+    }
+}
+
+fn validate_params(
+    goal: &SkillGoal,
+    options: &SkillManagerOptions,
+) -> Result<(), SkillError> {
+    let mismatch = |reason: &str| SkillError::ParameterMismatch {
+        skill: goal.skill,
+        reason: reason.to_owned(),
+    };
+    match (&goal.skill, &goal.params) {
+        (SkillKind::Home, SkillParams::Home { targets }) => {
+            for target in targets {
+                validate_ee_pose("home.target", *target, options)?;
+            }
+        }
+        (SkillKind::MoveEe, SkillParams::MoveEe { side, target }) => {
+            let _ = side;
+            validate_ee_pose("move_ee.target", *target, options)?;
+        }
+        (SkillKind::HandOpen, SkillParams::Hand { synergy, .. })
+            if *synergy == HandSynergy::Open => {}
+        (SkillKind::HandClose, SkillParams::Hand { synergy, .. })
+            if *synergy != HandSynergy::Open => {}
+        (SkillKind::TouchCube, SkillParams::TouchCube { target, .. }) => {
+            validate_ee_pose("touch_cube.target", *target, options)?;
+        }
+        (SkillKind::HoldCube, SkillParams::HoldCube { stabilizer, turner })
+            if stabilizer != turner => {}
+        (SkillKind::Stabilize, SkillParams::Stabilize { .. }) => {}
+        (
+            SkillKind::ApproachLayer,
+            SkillParams::ApproachLayer {
+                stabilizer,
+                turner,
+                orientation,
+                ..
+            },
+        ) => {
+            if stabilizer == turner {
+                return Err(mismatch(
+                    "stabilizer and turner must be different hands",
+                ));
+            }
+            validate_orientation(*orientation)?;
+        }
+        (
+            SkillKind::GraspLayer,
+            SkillParams::GraspLayer {
+                stabilizer, turner, ..
+            },
+        ) if stabilizer != turner => {}
+        (
+            SkillKind::RotateLayer,
+            SkillParams::RotateLayer {
+                stabilizer,
+                turner,
+                angle_deg,
+                orientation,
+                ..
+            },
+        ) => {
+            if stabilizer == turner {
+                return Err(mismatch(
+                    "stabilizer and turner must be different hands",
+                ));
+            }
+            if *angle_deg == 0
+                || angle_deg.unsigned_abs() > 180
+                || angle_deg % 90 != 0
+            {
+                return Err(SkillError::InvalidParameter {
+                    field: "rotate_layer.angle_deg".to_owned(),
+                    reason: "must be a non-zero multiple of 90 in -180..=180"
+                        .to_owned(),
+                });
+            }
+            validate_orientation(*orientation)?;
+        }
+        (
+            SkillKind::ReleaseLayer,
+            SkillParams::ReleaseLayer { stabilizer, turner },
+        ) if stabilizer != turner => {}
+        (
+            SkillKind::VerifyLayer,
+            SkillParams::VerifyLayer {
+                orientation,
+                expected_angle_deg,
+                ..
+            },
+        ) => {
+            validate_orientation(*orientation)?;
+            if expected_angle_deg.unsigned_abs() > 180 {
+                return Err(SkillError::InvalidParameter {
+                    field: "verify_layer.expected_angle_deg".to_owned(),
+                    reason: "must be in -180..=180".to_owned(),
+                });
+            }
+        }
+        (
+            SkillKind::ReorientCube,
+            SkillParams::ReorientCube {
+                target_orientation, ..
+            },
+        ) => validate_orientation(*target_orientation)?,
+        (
+            SkillKind::PlaceCube,
+            SkillParams::PlaceCube { target_position_m },
+        ) => {
+            if !target_position_m.iter().all(|v| v.is_finite()) {
+                return Err(SkillError::InvalidParameter {
+                    field: "place_cube.target_position_m".to_owned(),
+                    reason: "coordinates must be finite".to_owned(),
+                });
+            }
+            if target_position_m[2] < options.min_cube_height_m {
+                return Err(SkillError::InvalidParameter {
+                    field: "place_cube.target_position_m".to_owned(),
+                    reason: "target is below the cube drop threshold"
+                        .to_owned(),
+                });
+            }
+        }
+        _ => return Err(mismatch("wrong typed parameter variant")),
+    }
+    Ok(())
+}
+
+fn validate_ee_pose(
+    field: &str,
+    target: EndEffectorPose,
+    options: &SkillManagerOptions,
+) -> Result<(), SkillError> {
+    if !target.position_m.iter().all(|v| v.is_finite()) {
+        return Err(SkillError::InvalidParameter {
+            field: field.to_owned(),
+            reason: "position must be finite".to_owned(),
+        });
+    }
+    let reach = vector_norm(target.position_m);
+    if reach > options.max_ee_reach_m {
+        return Err(SkillError::InvalidParameter {
+            field: field.to_owned(),
+            reason: format!(
+                "position radius {reach:.3} m exceeds {:.3} m",
+                options.max_ee_reach_m
+            ),
+        });
+    }
+    for (label, vector) in [
+        ("palm_normal", target.palm_normal),
+        ("finger_direction", target.finger_direction),
+    ] {
+        if !vector.iter().all(|v| v.is_finite()) {
+            return Err(SkillError::InvalidParameter {
+                field: format!("{field}.{label}"),
+                reason: "vector must be finite".to_owned(),
+            });
+        }
+        let norm = vector_norm(vector);
+        if norm < 0.5 {
+            return Err(SkillError::InvalidParameter {
+                field: format!("{field}.{label}"),
+                reason: "vector must be non-zero".to_owned(),
+            });
+        }
+    }
+    Ok(())
+}
+
+fn validate_orientation(
+    orientation: CubeOrientation,
+) -> Result<(), SkillError> {
+    let Some(top) = orientation.top.canonical_face() else {
+        return Err(SkillError::InvalidParameter {
+            field: "orientation.top".to_owned(),
+            reason: "unknown orientation color".to_owned(),
+        });
+    };
+    let Some(front) = orientation.front.canonical_face() else {
+        return Err(SkillError::InvalidParameter {
+            field: "orientation.front".to_owned(),
+            reason: "unknown orientation color".to_owned(),
+        });
+    };
+    let Some(right) = orientation.right.canonical_face() else {
+        return Err(SkillError::InvalidParameter {
+            field: "orientation.right".to_owned(),
+            reason: "unknown orientation color".to_owned(),
+        });
+    };
+    if cross(right.normal(), top.normal()) != front.normal() {
+        return Err(SkillError::InvalidParameter {
+            field: "orientation".to_owned(),
+            reason: "top/front/right do not form a right-handed triad"
+                .to_owned(),
+        });
+    }
+    Ok(())
+}
+
+#[derive(Debug, Clone)]
+struct CompletionMeasurement {
+    complete: bool,
+    error: f64,
+    progress: f64,
+    evidence: SkillEvidence,
+}
+
+fn measure_completion(
+    active: &ActiveSkill,
+    snapshot: &StateSnapshot,
+    options: &SkillManagerOptions,
+) -> CompletionMeasurement {
+    let contact_count = hand_cube_contact_count(snapshot);
+    let cube_supported = cube_supported_by_table(snapshot);
+    let mut evidence = SkillEvidence {
+        measured: true,
+        completion_ticks: active.completion_ticks,
+        progress: 0.0,
+        position_error_m: None,
+        orientation_error_rad: None,
+        cube_supported: Some(cube_supported),
+        hand_cube_contacts: contact_count,
+        max_contact_force_n: snapshot.max_contact_force_n,
+        blocked_ms: active.blocked_total_ms,
+        reanchored: false,
+        unwind_required: false,
+        retries: active.attempt.saturating_sub(1),
+    };
+    let (complete, error) = match &active.goal.params {
+        SkillParams::Home { targets } => {
+            let mut max_error: f64 = 0.0;
+            let mut ok = true;
+            for side in ArmSide::ALL {
+                let (pose_ok, pose_error, position, orientation) =
+                    end_effector_completion(
+                        snapshot,
+                        side,
+                        targets[side.index()],
+                        options,
+                    );
+                ok &= pose_ok;
+                max_error = max_error.max(pose_error);
+                evidence.position_error_m = Some(
+                    evidence.position_error_m.unwrap_or(0.0).max(position),
+                );
+                evidence.orientation_error_rad = Some(
+                    evidence
+                        .orientation_error_rad
+                        .unwrap_or(0.0)
+                        .max(orientation),
+                );
+            }
+            (ok, max_error)
+        }
+        SkillParams::MoveEe { side, target } => {
+            let (ok, error, position, orientation) =
+                end_effector_completion(snapshot, *side, *target, options);
+            evidence.position_error_m = Some(position);
+            evidence.orientation_error_rad = Some(orientation);
+            (ok, error)
+        }
+        SkillParams::Hand { side, synergy } => {
+            let measured = hand_synergy_error(snapshot, *side, *synergy);
+            let error = measured.unwrap_or(std::f64::consts::PI);
+            let ok = measured
+                .is_some_and(|error| error <= options.hand_tolerance_rad);
+            evidence.orientation_error_rad = Some(error);
+            (ok, error)
+        }
+        SkillParams::TouchCube { side, target } => {
+            let (pose_ok, error, position, orientation) =
+                end_effector_completion(snapshot, *side, *target, options);
+            evidence.position_error_m = Some(position);
+            evidence.orientation_error_rad = Some(orientation);
+            let contact = side_cube_contact_count(snapshot, *side) > 0;
+            (pose_ok && contact, error)
+        }
+        SkillParams::HoldCube { .. } => {
+            let left = side_cube_contact_count(snapshot, ArmSide::Left) > 0;
+            let right = side_cube_contact_count(snapshot, ArmSide::Right) > 0;
+            let stable = snapshot.cube_speed_m_s() <= 0.20;
+            let error = if left && right {
+                snapshot.cube_speed_m_s()
+            } else {
+                1.0
+            };
+            (left && right && stable, error)
+        }
+        SkillParams::Stabilize { side, .. } => {
+            let contact = side_cube_contact_count(snapshot, *side) > 0;
+            (contact && snapshot.cube_speed_m_s() <= 0.20, 0.0)
+        }
+        SkillParams::ApproachLayer {
+            turner, stabilizer, ..
+        } => {
+            let turn_contact = side_cube_contact_count(snapshot, *turner) > 0;
+            let stable_contact =
+                side_cube_contact_count(snapshot, *stabilizer) > 0;
+            (
+                turn_contact && stable_contact,
+                if turn_contact && stable_contact {
+                    0.0
+                } else {
+                    1.0
+                },
+            )
+        }
+        SkillParams::GraspLayer {
+            turner, stabilizer, ..
+        } => {
+            let turn_contact = side_cube_contact_count(snapshot, *turner) > 0;
+            let stable_contact =
+                side_cube_contact_count(snapshot, *stabilizer) > 0;
+            (
+                turn_contact && stable_contact,
+                if turn_contact && stable_contact {
+                    0.0
+                } else {
+                    1.0
+                },
+            )
+        }
+        SkillParams::RotateLayer {
+            face, angle_deg, ..
+        } => {
+            let start = active.start_hinge_angle_rad;
+            if let (Some(start), Some(current)) =
+                (start, snapshot.hinge_angle_rad(*face))
+            {
+                let expected = f64::from(*angle_deg).to_radians();
+                let observed = wrap_angle(current - start);
+                let error = wrap_angle(observed - expected).abs();
+                evidence.position_error_m = None;
+                (error <= options.layer_tolerance_rad, error)
+            } else {
+                (false, std::f64::consts::PI)
+            }
+        }
+        SkillParams::ReleaseLayer { .. } => {
+            let stable = snapshot.cube_speed_m_s() <= 0.20;
+            (stable, snapshot.cube_speed_m_s())
+        }
+        SkillParams::VerifyLayer {
+            face,
+            expected_angle_deg,
+            ..
+        } => {
+            if let (Some(baseline), Some(angle)) = (
+                active.start_hinge_angle_rad,
+                snapshot.hinge_angle_rad(*face),
+            ) {
+                let expected = f64::from(*expected_angle_deg).to_radians();
+                let observed = wrap_angle(angle - baseline);
+                let error = wrap_angle(observed - expected).abs();
+                (
+                    error <= options.layer_tolerance_rad
+                        && snapshot.cube_speed_m_s() <= 0.20,
+                    error,
+                )
+            } else {
+                (false, std::f64::consts::PI)
+            }
+        }
+        SkillParams::ReorientCube { .. } => {
+            let left = side_cube_contact_count(snapshot, ArmSide::Left) > 0;
+            let right = side_cube_contact_count(snapshot, ArmSide::Right) > 0;
+            let stable = snapshot.cube_speed_m_s() <= 0.20;
+            (left && right && stable, snapshot.cube_speed_m_s())
+        }
+        SkillParams::PlaceCube { target_position_m } => {
+            let position =
+                distance3(snapshot.cube.position_m, *target_position_m);
+            let clear = contact_count == 0;
+            let stable = snapshot.cube_speed_m_s() <= 0.20;
+            evidence.position_error_m = Some(position);
+            (
+                position <= options.position_tolerance_m
+                    && cube_supported
+                    && clear
+                    && stable,
+                position,
+            )
+        }
+    };
+    let progress = if complete {
+        1.0
+    } else if error.is_finite() && error > 0.0 {
+        (1.0 / (1.0 + error)).clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    evidence.progress = progress;
+    CompletionMeasurement {
+        complete,
+        error,
+        progress,
+        evidence,
+    }
+}
+
+fn end_effector_completion(
+    snapshot: &StateSnapshot,
+    side: ArmSide,
+    target: EndEffectorPose,
+    options: &SkillManagerOptions,
+) -> (bool, f64, f64, f64) {
+    let Some(state) = snapshot.end_effector(side.index()) else {
+        return (false, 1.0, f64::INFINITY, std::f64::consts::PI);
+    };
+    let position_error = distance3(state.position_m, target.position_m);
+    let normal_error = vector_angle(state.palm_normal, target.palm_normal);
+    let finger_error =
+        vector_angle(state.finger_direction, target.finger_direction);
+    let orientation_error = normal_error.max(finger_error);
+    let ok = position_error <= options.position_tolerance_m
+        && orientation_error <= options.orientation_tolerance_rad;
+    let error = position_error
+        + orientation_error * options.position_tolerance_m
+            / options.orientation_tolerance_rad;
+    (ok, error, position_error, orientation_error)
+}
+
+fn hand_synergy_error(
+    snapshot: &StateSnapshot,
+    side: ArmSide,
+    synergy: HandSynergy,
+) -> Option<f64> {
+    let mut maximum = 0.0_f64;
+    for (name, target) in synergy_joint_targets(side, synergy) {
+        let position = snapshot.joint(&name)?.position_rad;
+        if !position.is_finite() {
+            return None;
+        }
+        maximum = maximum.max((position - target).abs());
+    }
+    Some(maximum)
+}
+
+fn measured_ee_poses(snapshot: &StateSnapshot) -> [Option<EndEffectorPose>; 2] {
+    std::array::from_fn(|index| {
+        snapshot.end_effector(index).map(end_effector_pose)
+    })
+}
+
+fn end_effector_pose(state: &EndEffectorState) -> EndEffectorPose {
+    EndEffectorPose {
+        position_m: state.position_m,
+        palm_normal: state.palm_normal,
+        finger_direction: state.finger_direction,
+    }
+}
+
+fn policy_targets(
+    params: &SkillParams,
+) -> ([Option<EndEffectorPose>; 2], [HandSynergy; 2]) {
+    let mut ee = [None, None];
+    let mut hands = [HandSynergy::Open, HandSynergy::Open];
+    match params {
+        SkillParams::Home { targets } => {
+            ee = [Some(targets[0]), Some(targets[1])];
+        }
+        SkillParams::MoveEe { side, target }
+        | SkillParams::TouchCube { side, target } => {
+            ee[side.index()] = Some(*target);
+        }
+        SkillParams::Hand { side, synergy } => {
+            hands[side.index()] = *synergy;
+        }
+        SkillParams::HoldCube { stabilizer, turner } => {
+            hands[stabilizer.index()] = HandSynergy::Power;
+            hands[turner.index()] = HandSynergy::Power;
+        }
+        SkillParams::Stabilize { side, .. } => {
+            hands[side.index()] = HandSynergy::Power;
+        }
+        SkillParams::ApproachLayer {
+            stabilizer, turner, ..
+        } => {
+            hands[stabilizer.index()] = HandSynergy::Power;
+            hands[turner.index()] = HandSynergy::Pad;
+        }
+        SkillParams::GraspLayer {
+            stabilizer, turner, ..
+        } => {
+            hands[stabilizer.index()] = HandSynergy::Power;
+            hands[turner.index()] = HandSynergy::Pinch;
+        }
+        SkillParams::RotateLayer {
+            stabilizer, turner, ..
+        } => {
+            hands[stabilizer.index()] = HandSynergy::Power;
+            hands[turner.index()] = HandSynergy::Hook;
+        }
+        SkillParams::ReleaseLayer { stabilizer, turner } => {
+            hands[stabilizer.index()] = HandSynergy::Power;
+            hands[turner.index()] = HandSynergy::Open;
+        }
+        SkillParams::VerifyLayer { .. } => {}
+        SkillParams::ReorientCube { stabilizer, .. } => {
+            hands[stabilizer.index()] = HandSynergy::Power;
+            hands[stabilizer.opposite().index()] = HandSynergy::Pinch;
+        }
+        SkillParams::PlaceCube { .. } => {}
+    }
+    (ee, hands)
+}
+
+fn evidence_for(
+    active: &ActiveSkill,
+    measured: bool,
+    unwind_required: bool,
+) -> SkillEvidence {
+    SkillEvidence {
+        measured,
+        completion_ticks: active.completion_ticks,
+        progress: 0.0,
+        position_error_m: None,
+        orientation_error_rad: None,
+        cube_supported: None,
+        hand_cube_contacts: 0,
+        max_contact_force_n: 0.0,
+        blocked_ms: active.blocked_total_ms,
+        reanchored: active.reanchor_pending,
+        unwind_required,
+        retries: active.attempt.saturating_sub(1),
+    }
+}
+
+fn face_from_goal(
+    params: &SkillParams,
+) -> Option<crate::deepseek::protocol::Face> {
+    match params {
+        SkillParams::RotateLayer { face, .. }
+        | SkillParams::VerifyLayer { face, .. }
+        | SkillParams::Stabilize { face, .. } => Some(*face),
+        _ => None,
+    }
+}
+
+fn hand_cube_contact_count(snapshot: &StateSnapshot) -> usize {
+    snapshot
+        .contacts
+        .iter()
+        .filter(|contact| contact_involves_hand_and_cube(contact))
+        .count()
+}
+
+fn side_cube_contact_count(snapshot: &StateSnapshot, side: ArmSide) -> usize {
+    snapshot
+        .contacts
+        .iter()
+        .filter(|contact| contact_involves_side_and_cube(contact, side))
+        .count()
+}
+
+fn contact_involves_hand_and_cube(contact: &ContactSummary) -> bool {
+    ArmSide::ALL
+        .into_iter()
+        .any(|side| contact_involves_side_and_cube(contact, side))
+}
+
+fn contact_involves_side_and_cube(
+    contact: &ContactSummary,
+    side: ArmSide,
+) -> bool {
+    let prefix = side.as_str();
+    let side_body = |body: &Option<String>| {
+        body.as_deref().is_some_and(|name| name.starts_with(prefix))
+    };
+    let cube_body =
+        |body: &Option<String>| body.as_deref().is_some_and(is_cube_body_name);
+    (side_body(&contact.body1) && cube_body(&contact.body2))
+        || (side_body(&contact.body2) && cube_body(&contact.body1))
+}
+
+fn is_cube_body_name(name: &str) -> bool {
+    name == "core"
+        || name.contains("cube")
+        || name.split('_').all(|token| {
+            matches!(token, "pX" | "nX" | "pY" | "nY" | "pZ" | "nZ")
+        })
+}
+
+fn cube_supported_by_table(snapshot: &StateSnapshot) -> bool {
+    snapshot.contacts.iter().any(|contact| {
+        let cube = contact.body1.as_deref().is_some_and(is_cube_body_name)
+            || contact.body2.as_deref().is_some_and(is_cube_body_name);
+        let table = contact.body1.as_deref().is_some_and(is_support_name)
+            || contact.body2.as_deref().is_some_and(is_support_name);
+        cube && table
+    })
+}
+
+fn is_support_name(name: &str) -> bool {
+    matches!(name, "table" | "table_mat" | "floor")
+}
+
+fn wrap_angle(angle: f64) -> f64 {
+    let two_pi = 2.0 * std::f64::consts::PI;
+    (angle + std::f64::consts::PI).rem_euclid(two_pi) - std::f64::consts::PI
+}
+
+fn vector_norm(vector: [f64; 3]) -> f64 {
+    (vector[0] * vector[0] + vector[1] * vector[1] + vector[2] * vector[2])
+        .sqrt()
+}
+
+fn distance3(left: [f64; 3], right: [f64; 3]) -> f64 {
+    vector_norm([left[0] - right[0], left[1] - right[1], left[2] - right[2]])
+}
+
+fn vector_angle(left: [f64; 3], right: [f64; 3]) -> f64 {
+    let dot = left[0] * right[0] + left[1] * right[1] + left[2] * right[2];
+    let denom = vector_norm(left) * vector_norm(right);
+    if denom <= f64::EPSILON {
+        return std::f64::consts::PI;
+    }
+    (dot / denom).clamp(-1.0, 1.0).acos()
+}
+
+fn cross(left: [i32; 3], right: [i32; 3]) -> [i32; 3] {
+    [
+        left[1] * right[2] - left[2] * right[1],
+        left[2] * right[0] - left[0] * right[2],
+        left[0] * right[1] - left[1] * right[0],
+    ]
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeMap;
+
+    use super::*;
+    use crate::{
+        config::{SkillDefaults, SkillSpec},
+        state::{
+            ActuatorForceState, CubeState, EndEffectorState, HingeAngle,
+            JointState, RobotState,
+        },
+    };
+
+    fn skills_config() -> SkillsConfig {
+        let mut skills = BTreeMap::new();
+        for kind in SkillKind::ALL {
+            skills.insert(
+                kind.manifest_name().to_owned(),
+                SkillSpec {
+                    entry_pose: None,
+                    timeout_s: 1.0,
+                    max_retries: 0,
+                },
+            );
+        }
+        SkillsConfig {
+            defaults: SkillDefaults {
+                timeout_s: 1.0,
+                max_retries: 0,
+                settle_time_s: 0.0,
+            },
+            skills,
+        }
+    }
+
+    fn target(position_m: [f64; 3]) -> EndEffectorPose {
+        EndEffectorPose {
+            position_m,
+            palm_normal: [1.0, 0.0, 0.0],
+            finger_direction: [0.0, 1.0, 0.0],
+        }
+    }
+
+    fn ee(position_m: [f64; 3]) -> EndEffectorState {
+        EndEffectorState {
+            position_m,
+            palm_normal: [1.0, 0.0, 0.0],
+            finger_direction: [0.0, 1.0, 0.0],
+            palm_rotation: [[0.0, 1.0, 0.0], [0.0, 0.0, -1.0], [1.0, 0.0, 0.0]],
+        }
+    }
+
+    fn snapshot_at(left: [f64; 3], right: [f64; 3]) -> StateSnapshot {
+        let mut joints = Vec::new();
+        for side in ArmSide::ALL {
+            for (finger, mcp, pip, dip) in [
+                ("index", 0.04, 0.04, 0.03),
+                ("middle", 0.04, 0.04, 0.03),
+                ("ring", 0.04, 0.04, 0.03),
+                ("pinky", 0.04, 0.04, 0.03),
+            ] {
+                joints.push(JointState {
+                    joint_id: joints.len(),
+                    name: format!("{}_{finger}_mcp", side.as_str()),
+                    position_rad: mcp,
+                    velocity_rad_s: 0.0,
+                });
+                joints.push(JointState {
+                    joint_id: joints.len(),
+                    name: format!("{}_{finger}_pip", side.as_str()),
+                    position_rad: pip,
+                    velocity_rad_s: 0.0,
+                });
+                joints.push(JointState {
+                    joint_id: joints.len(),
+                    name: format!("{}_{finger}_dip", side.as_str()),
+                    position_rad: dip,
+                    velocity_rad_s: 0.0,
+                });
+            }
+            for name in ["thumb_opposition", "thumb_mcp", "thumb_ip"] {
+                joints.push(JointState {
+                    joint_id: joints.len(),
+                    name: format!("{}_{name}", side.as_str()),
+                    position_rad: 0.0,
+                    velocity_rad_s: 0.0,
+                });
+            }
+        }
+        StateSnapshot {
+            sequence: 1,
+            sim_time: 0.02,
+            cube: CubeState {
+                body_id: 1,
+                position_m: [0.0, -0.12, 0.0285],
+                orientation_quat: [1.0, 0.0, 0.0, 0.0],
+                linear_velocity_m_s: [0.0; 3],
+                angular_velocity_rad_s: [0.0; 3],
+                hinge_angles: Vec::new(),
+            },
+            robot: Some(RobotState {
+                joints,
+                neck_pan_rad: Some(0.0),
+                neck_tilt_rad: Some(0.0),
+                gravity_bias_torques_nm: Vec::new(),
+            }),
+            end_effectors: [Some(ee(left)), Some(ee(right))],
+            actuator_forces: Vec::<ActuatorForceState>::new(),
+            contacts: vec![ContactSummary {
+                body1: Some("core".to_owned()),
+                body2: Some("table".to_owned()),
+                geom1: None,
+                geom2: None,
+                dist_m: 0.0,
+                pos_m: [0.0; 3],
+                normal: [0.0, 0.0, 1.0],
+                normal_force_n: 1.0,
+                total_force_n: 1.0,
+            }],
+            total_contacts: 1,
+            active_contacts: 1,
+            max_penetration_m: 0.0,
+            max_contact_force_n: 1.0,
+            finite: true,
+        }
+    }
+
+    fn move_goal(id: u64, position: [f64; 3]) -> SkillGoal {
+        SkillGoal {
+            id,
+            skill: SkillKind::MoveEe,
+            params: SkillParams::MoveEe {
+                side: ArmSide::Left,
+                target: target(position),
+            },
+            ttl_ms: 1000,
+        }
+    }
+
+    fn manager(options: SkillManagerOptions) -> SkillManager {
+        SkillManager::new(skills_config(), options)
+    }
+
+    #[test]
+    fn rejects_unknown_capability_bad_ttl_and_parameter_mismatch() {
+        let mut skills = skills_config();
+        skills.skills.remove("move_ee");
+        let mut manager = SkillManager::new(
+            skills,
+            SkillManagerOptions {
+                completion_ticks: 1,
+                ..SkillManagerOptions::default()
+            },
+        );
+        let state = snapshot_at([0.2, -0.1, 0.2], [0.2, -0.1, 0.2]);
+        let error = manager
+            .submit(move_goal(1, [0.2, -0.1, 0.2]), 0, &state)
+            .expect_err("missing manifest entry");
+        assert!(matches!(error, SkillError::UnknownCapability(_)));
+
+        let mut manager = skill_manager_with_completion();
+        let mut ttl_goal = move_goal(2, [0.2, -0.1, 0.2]);
+        ttl_goal.ttl_ms = 0;
+        assert_eq!(
+            manager.submit(ttl_goal, 0, &state),
+            Err(SkillError::InvalidTtl(0))
+        );
+        let mismatch = SkillGoal {
+            id: 3,
+            skill: SkillKind::MoveEe,
+            params: SkillParams::Hand {
+                side: ArmSide::Left,
+                synergy: HandSynergy::Open,
+            },
+            ttl_ms: 100,
+        };
+        assert!(matches!(
+            manager.submit(mismatch, 0, &state),
+            Err(SkillError::ParameterMismatch { .. })
+        ));
+    }
+
+    #[test]
+    fn preconditions_reject_faulted_robot_dropped_cube_and_far_touch() {
+        let state = snapshot_at([0.2, -0.1, 0.2], [0.2, -0.1, 0.2]);
+        let mut manager = skill_manager_with_completion();
+        manager.set_robot_faulted(true);
+        assert!(matches!(
+            manager.submit(move_goal(1, [0.2, -0.1, 0.2]), 0, &state),
+            Err(SkillError::Precondition(_))
+        ));
+        manager.set_robot_faulted(false);
+
+        let mut dropped = state.clone();
+        dropped.cube.position_m[2] = 0.0;
+        assert!(matches!(
+            manager.submit(move_goal(2, [0.2, -0.1, 0.2]), 0, &dropped),
+            Err(SkillError::Precondition(_))
+        ));
+
+        let far_touch = SkillGoal {
+            id: 3,
+            skill: SkillKind::TouchCube,
+            params: SkillParams::TouchCube {
+                side: ArmSide::Left,
+                target: target([0.4, 0.4, 0.4]),
+            },
+            ttl_ms: 500,
+        };
+        assert!(matches!(
+            manager.submit(far_touch, 0, &state),
+            Err(SkillError::Precondition(_))
+        ));
+    }
+
+    #[test]
+    fn ttl_expiry_is_measured_from_acceptance_including_queue_wait() {
+        let mut manager = manager(SkillManagerOptions {
+            completion_ticks: 1,
+            unwind_ticks: 0,
+            ..SkillManagerOptions::default()
+        });
+        let state = snapshot_at([0.2, -0.1, 0.2], [0.2, -0.1, 0.2]);
+        let first = SkillGoal {
+            id: 50,
+            skill: SkillKind::MoveEe,
+            params: SkillParams::MoveEe {
+                side: ArmSide::Left,
+                target: target([0.15, -0.1, 0.2]),
+            },
+            ttl_ms: 1000,
+        };
+        let mut second = move_goal(51, [0.16, -0.1, 0.2]);
+        second.ttl_ms = 40;
+        manager.submit(first, 0, &state).expect("first");
+        manager.submit(second, 10, &state).expect("second");
+        manager.step(20, &state);
+        let reached = snapshot_at([0.15, -0.1, 0.2], [0.2, -0.1, 0.2]);
+        let completed = manager.step(40, &reached);
+        assert!(completed.command.is_none());
+        assert!(
+            completed.events.iter().any(|event| event.goal_id == 50
+                && event.status == SkillStatus::Done)
+        );
+        let expired = manager.step(60, &reached);
+        assert!(
+            expired.command.is_none(),
+            "expired queued goal must not actuate for a tick"
+        );
+        assert!(expired.events.iter().any(|event| {
+            event.goal_id == 51
+                && event.failure
+                    == Some(SkillFailure::TtlExpired { ttl_ms: 40 })
+        }));
+    }
+
+    fn skill_manager_with_completion() -> SkillManager {
+        manager(SkillManagerOptions {
+            completion_ticks: 1,
+            unwind_ticks: 0,
+            ..SkillManagerOptions::default()
+        })
+    }
+
+    #[test]
+    fn completion_uses_measured_end_effector_pose() {
+        let mut manager = skill_manager_with_completion();
+        let start = snapshot_at([0.2, -0.1, 0.2], [0.2, -0.1, 0.2]);
+        let goal = move_goal(1, [0.15, -0.1, 0.2]);
+        manager.submit(goal, 0, &start).expect("valid goal");
+        let first = manager.step(20, &start);
+        assert!(first.command.is_some());
+        assert!(
+            first
+                .events
+                .iter()
+                .all(|event| event.status != SkillStatus::Done)
+        );
+        let reached = snapshot_at([0.15, -0.1, 0.2], [0.2, -0.1, 0.2]);
+        let second = manager.step(40, &reached);
+        assert!(
+            second
+                .events
+                .iter()
+                .any(|event| event.status == SkillStatus::Done)
+        );
+        assert!(second.command.is_none());
+    }
+
+    #[test]
+    fn ttl_timeout_and_retry_limit_unwind_safely() {
+        let mut skills = skills_config();
+        skills
+            .skills
+            .get_mut("move_ee")
+            .expect("move_ee")
+            .max_retries = 1;
+        let mut manager = SkillManager::new(
+            skills,
+            SkillManagerOptions {
+                completion_ticks: 1,
+                unwind_ticks: 0,
+                max_stall_ms: 10_000.0,
+                ..SkillManagerOptions::default()
+            },
+        );
+        let state = snapshot_at([0.2, -0.1, 0.2], [0.2, -0.1, 0.2]);
+        let mut goal = move_goal(10, [0.15, -0.1, 0.2]);
+        goal.ttl_ms = 5000;
+        manager.submit(goal, 0, &state).expect("goal");
+        let timeout = manager.step(1100, &state);
+        assert!(timeout.events.iter().any(|event| {
+            event.status == SkillStatus::Running
+                && event.phase == SkillPhase::Unwind
+                && event.failure
+                    == Some(SkillFailure::Timeout { timeout_ms: 1000.0 })
+        }));
+        // The retry is now active and receives a fresh attempt number.
+        let retry = manager.step(1120, &state);
+        assert_eq!(retry.command.as_ref().map(|c| c.skill_id), Some(10));
+        let exhausted = manager.step(2140, &state);
+        assert!(
+            exhausted
+                .events
+                .iter()
+                .any(|event| event.status == SkillStatus::Failed)
+        );
+    }
+
+    #[test]
+    fn blocked_motion_pauses_timeout_and_reanchors_on_release() {
+        let mut manager = manager(SkillManagerOptions {
+            completion_ticks: 1,
+            max_stall_ms: 50.0,
+            ..SkillManagerOptions::default()
+        });
+        let state = snapshot_at([0.2, -0.1, 0.2], [0.2, -0.1, 0.2]);
+        manager
+            .submit(move_goal(20, [0.15, -0.1, 0.2]), 0, &state)
+            .expect("goal");
+        manager.set_motion_blocked(true, 20);
+        let paused = manager.step(5000, &state);
+        assert_eq!(
+            paused.command.as_ref().map(|command| command.phase),
+            Some(SkillPhase::PausedBlocked)
+        );
+        assert!(paused.command.as_ref().is_some_and(|c| c.paused));
+
+        let released_state = snapshot_at([0.19, -0.1, 0.2], [0.2, -0.1, 0.2]);
+        manager.set_motion_blocked(false, 5000);
+        let released = manager.step(5020, &released_state);
+        assert!(released.command.as_ref().is_some_and(|c| !c.paused));
+        let event = released
+            .events
+            .iter()
+            .find(|event| event.evidence.reanchored)
+            .expect("reanchor event");
+        assert_eq!(event.evidence.blocked_ms, 4980);
+        let reanchor = manager.last_reanchor().expect("measured reanchor");
+        assert_eq!(
+            reanchor[0].as_ref().map(|pose| pose.position_m),
+            Some([0.19, -0.1, 0.2])
+        );
+    }
+
+    #[test]
+    fn stop_preempts_active_and_rejects_new_goals_until_clear() {
+        let mut manager = skill_manager_with_completion();
+        let state = snapshot_at([0.2, -0.1, 0.2], [0.2, -0.1, 0.2]);
+        manager
+            .submit(move_goal(30, [0.15, -0.1, 0.2]), 0, &state)
+            .expect("goal");
+        let events = manager.request_stop("user", 20);
+        assert_eq!(events[0].status, SkillStatus::Failed);
+        assert!(manager.active_goal_id().is_none());
+        assert!(matches!(
+            manager.submit(move_goal(31, [0.15, -0.1, 0.2]), 40, &state),
+            Err(SkillError::Stopped(_))
+        ));
+        manager.clear_stop();
+        manager
+            .submit(move_goal(32, [0.15, -0.1, 0.2]), 60, &state)
+            .expect("after clear");
+    }
+
+    #[test]
+    fn timeout_enters_open_hand_unwind_before_failing_closed() {
+        let mut manager = manager(SkillManagerOptions {
+            completion_ticks: 1,
+            unwind_ticks: 2,
+            max_stall_ms: 10_000.0,
+            ..SkillManagerOptions::default()
+        });
+        let state = snapshot_at([0.2, -0.1, 0.2], [0.2, -0.1, 0.2]);
+        let mut goal = move_goal(60, [0.15, -0.1, 0.2]);
+        goal.ttl_ms = 5_000;
+        manager.submit(goal, 0, &state).expect("goal");
+        let timeout = manager.step(1100, &state);
+        let command = timeout.command.expect("unwind command");
+        assert_eq!(command.phase, SkillPhase::Unwind);
+        assert!(command.paused);
+        assert_eq!(command.target_hand, [HandSynergy::Open; 2]);
+        assert!(timeout.events.iter().any(|event| {
+            event.status == SkillStatus::Failed
+                && event.evidence.unwind_required
+        }));
+        assert_eq!(
+            manager.step(1120, &state).command.map(|c| c.phase),
+            Some(SkillPhase::Unwind)
+        );
+        assert!(manager.step(1140, &state).command.is_none());
+        assert!(manager.is_idle());
+    }
+
+    #[test]
+    fn hold_cube_completion_satisfies_queued_layer_precondition() {
+        let mut manager = skill_manager_with_completion();
+        let initial = snapshot_at([0.2, -0.1, 0.2], [0.2, -0.1, 0.2]);
+        manager
+            .submit(
+                SkillGoal {
+                    id: 80,
+                    skill: SkillKind::HoldCube,
+                    params: SkillParams::HoldCube {
+                        stabilizer: ArmSide::Left,
+                        turner: ArmSide::Right,
+                    },
+                    ttl_ms: 1000,
+                },
+                0,
+                &initial,
+            )
+            .expect("hold");
+        manager
+            .submit(
+                SkillGoal {
+                    id: 81,
+                    skill: SkillKind::RotateLayer,
+                    params: SkillParams::RotateLayer {
+                        stabilizer: ArmSide::Left,
+                        turner: ArmSide::Right,
+                        face: crate::deepseek::protocol::Face::U,
+                        angle_deg: 90,
+                        orientation: crate::deepseek::protocol::CubeOrientation {
+                            top: crate::deepseek::protocol::StickerColor::White,
+                            front: crate::deepseek::protocol::StickerColor::Green,
+                            right: crate::deepseek::protocol::StickerColor::Red,
+                        },
+                    },
+                    ttl_ms: 1000,
+                },
+                0,
+                &initial,
+            )
+            .expect("layer skill may follow queued hold");
+
+        let mut held = initial.clone();
+        held.contacts.extend([
+            ContactSummary {
+                body1: Some("left_hand".to_owned()),
+                body2: Some("core".to_owned()),
+                geom1: None,
+                geom2: None,
+                dist_m: 0.0,
+                pos_m: [0.0; 3],
+                normal: [1.0, 0.0, 0.0],
+                normal_force_n: 1.0,
+                total_force_n: 1.0,
+            },
+            ContactSummary {
+                body1: Some("right_hand".to_owned()),
+                body2: Some("core".to_owned()),
+                geom1: None,
+                geom2: None,
+                dist_m: 0.0,
+                pos_m: [0.0; 3],
+                normal: [-1.0, 0.0, 0.0],
+                normal_force_n: 1.0,
+                total_force_n: 1.0,
+            },
+        ]);
+        let hold_done = manager.step(20, &held);
+        assert!(
+            hold_done.events.iter().any(|event| event.goal_id == 80
+                && event.status == SkillStatus::Done)
+        );
+        let layer_active = manager.step(40, &held);
+        assert_eq!(
+            layer_active
+                .command
+                .as_ref()
+                .map(|command| command.skill_id),
+            Some(81)
+        );
+    }
+
+    #[test]
+    fn completion_predicates_cover_home_hands_and_place_cube() {
+        let mut manager = skill_manager_with_completion();
+        let position = [0.2, -0.1, 0.2];
+        let state = snapshot_at(position, position);
+        manager
+            .submit(
+                SkillGoal {
+                    id: 40,
+                    skill: SkillKind::Home,
+                    params: SkillParams::Home {
+                        targets: [target(position), target(position)],
+                    },
+                    ttl_ms: 500,
+                },
+                0,
+                &state,
+            )
+            .expect("home");
+        assert!(
+            manager
+                .step(20, &state)
+                .events
+                .iter()
+                .any(|event| event.status == SkillStatus::Done)
+        );
+
+        manager
+            .submit(
+                SkillGoal {
+                    id: 41,
+                    skill: SkillKind::HandOpen,
+                    params: SkillParams::Hand {
+                        side: ArmSide::Left,
+                        synergy: HandSynergy::Open,
+                    },
+                    ttl_ms: 500,
+                },
+                40,
+                &state,
+            )
+            .expect("open");
+        assert!(
+            manager
+                .step(60, &state)
+                .events
+                .iter()
+                .any(|event| event.status == SkillStatus::Done)
+        );
+
+        manager
+            .submit(
+                SkillGoal {
+                    id: 42,
+                    skill: SkillKind::PlaceCube,
+                    params: SkillParams::PlaceCube {
+                        target_position_m: [0.0, -0.12, 0.0285],
+                    },
+                    ttl_ms: 500,
+                },
+                80,
+                &state,
+            )
+            .expect("place");
+        assert!(
+            manager
+                .step(100, &state)
+                .events
+                .iter()
+                .any(|event| event.status == SkillStatus::Done)
+        );
+    }
+
+    #[test]
+    fn hinge_angle_wrapping_is_stable_across_the_pi_boundary() {
+        let pi = std::f64::consts::PI;
+        assert!((wrap_angle(1.5 * pi) + 0.5 * pi).abs() < 1.0e-12);
+        assert!((wrap_angle(-1.5 * pi) - 0.5 * pi).abs() < 1.0e-12);
+        assert!((wrap_angle(2.0 * pi + 0.1) - 0.1).abs() < 1.0e-12);
+    }
+
+    #[test]
+    fn verify_layer_uses_pre_turn_hinge_baseline() {
+        let mut manager = skill_manager_with_completion();
+        manager.set_cube_held(true);
+        let mut initial = snapshot_at([0.2, -0.1, 0.2], [0.2, -0.1, 0.2]);
+        initial.cube.hinge_angles = vec![HingeAngle {
+            joint_id: 0,
+            name: "pZ".to_owned(),
+            face: Some(Face::U),
+            angle_rad: 0.3,
+        }];
+        let orientation = CubeOrientation {
+            top: crate::deepseek::protocol::StickerColor::White,
+            front: crate::deepseek::protocol::StickerColor::Green,
+            right: crate::deepseek::protocol::StickerColor::Red,
+        };
+        manager
+            .submit(
+                SkillGoal {
+                    id: 75,
+                    skill: SkillKind::RotateLayer,
+                    params: SkillParams::RotateLayer {
+                        stabilizer: ArmSide::Left,
+                        turner: ArmSide::Right,
+                        face: Face::U,
+                        angle_deg: 90,
+                        orientation,
+                    },
+                    ttl_ms: 500,
+                },
+                0,
+                &initial,
+            )
+            .expect("rotate");
+        assert!(manager.step(20, &initial).command.is_some());
+
+        let mut rotated = initial;
+        rotated.cube.hinge_angles[0].angle_rad =
+            0.3 + std::f64::consts::FRAC_PI_2;
+        assert!(manager.step(40, &rotated).events.iter().any(|event| {
+            event.status == SkillStatus::Done && event.goal_id == 75
+        }));
+        manager
+            .submit(
+                SkillGoal {
+                    id: 76,
+                    skill: SkillKind::VerifyLayer,
+                    params: SkillParams::VerifyLayer {
+                        face: Face::U,
+                        orientation,
+                        expected_angle_deg: 90,
+                    },
+                    ttl_ms: 500,
+                },
+                40,
+                &rotated,
+            )
+            .expect("verify");
+        assert!(manager.step(60, &rotated).events.iter().any(|event| {
+            event.status == SkillStatus::Done && event.goal_id == 76
+        }));
+    }
+
+    #[test]
+    fn missing_hand_joint_cannot_satisfy_hand_completion() {
+        let mut manager = skill_manager_with_completion();
+        let state = snapshot_at([0.2, -0.1, 0.2], [0.2, -0.1, 0.2]);
+        manager
+            .submit(
+                SkillGoal {
+                    id: 70,
+                    skill: SkillKind::HandOpen,
+                    params: SkillParams::Hand {
+                        side: ArmSide::Left,
+                        synergy: HandSynergy::Open,
+                    },
+                    ttl_ms: 500,
+                },
+                0,
+                &state,
+            )
+            .expect("open");
+        let mut incomplete = state;
+        incomplete
+            .robot
+            .as_mut()
+            .expect("robot")
+            .joints
+            .retain(|joint| joint.name != "left_index_mcp");
+        let step = manager.step(20, &incomplete);
+        assert!(
+            step.events
+                .iter()
+                .all(|event| event.status != SkillStatus::Done)
+        );
+    }
+}

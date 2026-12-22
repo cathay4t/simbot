@@ -7,24 +7,97 @@ the only source of vision observations and solve moves; this repository must
 never contain a local deterministic cube solver or local color-recognition
 fallback.
 
-Current milestone: **M3 - DeepSeek observation and solve-plan protocol**
+Current milestone: **M4 - Control, safety, and skill framework**
 (implemented and verified 2026-12-22; M0 design-baseline acceptance remains
-tracked separately in [docs/milestones/M0.md](docs/milestones/M0.md)). M3 adds
-a strict DeepSeek observation/planning protocol, JPEG image payloads, a
-retrying and redacting DeepSeek client, recorded-response replay, offline
-oracle-based evaluation, and `simbot observe`. It does **not** include robot
-control, safety, grasping, or physical cube manipulation yet; those arrive in
-M4-M6. See [docs/milestones/M3.md](docs/milestones/M3.md) and
+tracked separately in [docs/milestones/M0.md](docs/milestones/M0.md)). M4 adds
+a fixed 50 Hz control loop, strict safety authority, skill state machine,
+deterministic command compiler, scripted IK/PD policy, hand synergies, and
+`simbot run` with safe robot primitives. It does **not** include physical face
+turns or grasping yet; those belong to M5. See
+[docs/milestones/M4.md](docs/milestones/M4.md) and
 [docs/design.md](docs/design.md).
 
-## M3 highlights
+## M4 highlights
+
+- `simbot-core` now owns the pure M4 layer logic:
+  - contracts for `StateSnapshot`, `PolicyCommand`, `RobotCommand`,
+    `SkillGoal`, `SkillStatus`, `TaskObservation`, policy actions, and typed
+    stop/fault reasons;
+  - `CommandCompiler`, which maps each validated `CubeMove` through the
+    measured cube orientation, assigns stabilizer/turner roles, inserts a
+    staged reorientation when reachability requires it, decomposes 180-degree
+    turns into two 90-degree turns with regrasp, rejects unsafe/unreachable
+    moves, and never solves or repairs a plan;
+  - `SkillManager`, with manifest capability validation, parameter/TTL checks,
+    measured completion predicates, consecutive-tick settling, timeout/retry/
+    unwind handling, stalled-skill detection, and measured pose re-anchoring
+    after blocked motion; layer verification uses the pre-turn hinge baseline
+    so nonzero resting hinge angles do not cause false failures;
+  - `SafetyLayer`, which is authoritative over policy and skill output and
+    latches safe hold on non-finite values, target/rate/velocity/torque limit
+    violations, excess contact force or penetration, cube drop/velocity,
+    stale snapshots, and stalled skills;
+  - `ScriptedPolicy`'s shared trait, hand synergy tables, deterministic state
+    hashing, 50 Hz absolute-deadline scheduling, p50/p95/p99/max timing
+    telemetry, and bounded/latest-wins off-loop handoff primitives.
+- `simbot-sim::ControlRuntime` owns the MuJoCo world on one thread:
+  - converts `PolicyCommand` into bounded joint targets through damped
+    least-squares IK (`nalgebra`), joint PD, gravity compensation, and hand
+    synergies;
+  - applies safety exactly once per tick through the sole
+    `World::write_controls` vector path, then advances 10 x 2 ms physics
+    substeps;
+  - runs fast headless mode and 50 Hz paced mode with absolute deadlines,
+    skipping and counting missed slots rather than catching up;
+  - exposes a `ControlHandle` that cannot touch `mjData` and uses a
+    latest-wins goal slot, producer/consumer capability split, non-cloneable
+    stop-reset authority, and fixed-capacity event queue. Camera, viewer, and
+    friction-edit handoffs are bounded/latest-wins as well.
+- Measured hand/cube contact at `blocked_contact_force_n` enters
+  `PausedBlocked`, freezes timeout accounting, and re-anchors to measured
+  poses when the contact releases. The threshold must remain below the severe
+  contact-force fault limit.
+- `simbot run` executes `hand_open`, `hand_close`, `hand_open`, `move_ee`,
+  `touch_cube`, and `home`, reports tick telemetry and no-cheat evidence, and
+  supports `--verify-replay` for byte-stable state-hash comparison.
+
+### M4 verified results (2026-12-22)
+
+- Headless `simbot run --verify-replay` completed all six safe-primitive goals
+  (covering five distinct primitive kinds) in 340 ticks (6.800 simulated
+  seconds) with:
+  - primary-run p50/p95/p99/max tick work of
+    `1.834/2.048/2.479/7.303 ms`; zero ticks exceeded the 20 ms budget;
+  - final state hash
+    `56599bcae426c91a1fedf1fd868f59654bf8c1fb4328cd1d441529e46a1c0232`
+    on both runs (`MATCH`), with no NaN/infinite state;
+  - maximum contact force 0.664 N, maximum penetration 0.229 mm, zero safety
+    faults, and zero failed/rejected skills;
+  - runtime no-cheat audit pass: zero cube actuators, zero environment
+    actuators, zero `qpos`/`qvel` writes, and exactly 340 control-vector
+    writes through `World::write_controls`.
+- Focused fault-injection tests cover NaN targets, out-of-range joint targets,
+  excess torque/contact force/penetration, cube drop/velocity, action-rate and
+  joint-velocity limits, stale snapshots, stalled skills, and latched stop
+  priority. All produce a safe hold in the same tick.
+- Paced-mode tests verify absolute deadlines, skip-on-any-late-start behavior,
+  multi-slot skip counting, no catch-up burst, and deterministic percentile
+  telemetry.
+- The checked-in `simbot run --mode paced --idle-only --max-ticks 3`
+  command reports deadline telemetry without sleeping beyond its three slots.
+- `CARGO_NET_OFFLINE=true scripts/check` passes formatting, clippy with
+  `-D warnings`, and the offline test suite (216 passed, 0 failed, 2 ignored).
+  Loopback socket tests remain explicitly ignored in the sandbox and pass when
+  socket permission is available.
+
+## M3 baseline (completed)
 
 - `simbot-core::deepseek` now provides:
-  - strict `CubeObservation` and `SolvePlan` contracts with `deny_unknown_fields`,
-    3x3 canonical face grids (U=white, D=yellow, F=green, B=blue, R=red,
-    L=orange), canonical color names, orientation centers (`top`, `front`,
-    `right`), confidence/ambiguity/view fields, and Singmaster moves matching
-    `^[UDLRFB](2|')?$`;
+  - strict `CubeObservation` and `SolvePlan` contracts with
+    `deny_unknown_fields`, 3x3 canonical face grids (U=white, D=yellow,
+    F=green, B=blue, R=red, L=orange), canonical color names, orientation
+    centers (`top`, `front`, `right`), confidence/ambiguity/view fields, and
+    Singmaster moves matching `^[UDLRFB](2|')?$`;
   - deterministic validation for JSON syntax, schema version, grid shape,
     distinct canonical centers, right-handed orientation agreement, exact
     color counts, `unknown` handling, `needs_more_views`/`ambiguous_views`,
@@ -100,7 +173,11 @@ M4-M6. See [docs/milestones/M3.md](docs/milestones/M3.md) and
   - `cargo test -p simbot-core --test m3_mock_server -- --ignored` (real
     local HTTP server, 503 retry, image payload, auth handling, plan round
     trip);
-  - `cargo test -p simbot-cli --test cli probe_deepseek_mock_server_supported_and_rejected -- --ignored`.
+  - CLI mock-server test:
+
+    ```sh
+    cargo test -p simbot-cli --test cli probe_deepseek_mock_server_supported_and_rejected -- --ignored
+    ```
 - Replay and CLI integration tests cover valid observation/plan, low-confidence
   observation rejection, illegal-move rejection, validation-feedback retries,
   key-redaction fail-fast behavior, artifact writing, and oracle scoring.
@@ -144,8 +221,8 @@ M4-M6. See [docs/milestones/M3.md](docs/milestones/M3.md) and
 Cargo.toml                  workspace (edition 2024, MSRV 1.100)
 configs/
   simbot.toml               runtime scene (M2 robot scene), seed, rates, viewer
-  control.toml              control and safety skeleton (calibrated in M4/M5)
-  skills.toml               skill manifest skeleton
+  control.toml              calibrated M4 gains, limits, and safety thresholds
+  skills.toml               trusted M4 skill capability manifest
   deepseek.toml             DeepSeek API, validation, and budget configuration
 assets/
   cube/
@@ -160,13 +237,13 @@ assets/
     hand_left.xml, hand_right.xml    custom 15-DoF five-finger hands
 crates/
   simbot-sim/               MuJoCo FFI, world/stepping, state, audit, oracle,
-                            model-derived IK, offscreen cameras, winit/glutin/
-                            egui debug viewer
-  simbot-core/              config, redaction, DeepSeek key/probe/client,
-                            protocol types/validation, prompts, JPEG encoding,
-                            replay, offline oracle scoring
+                            model-derived IK, control runtime, scripted policy,
+                            offscreen cameras, winit/glutin/egui debug viewer
+  simbot-core/              contracts, compiler, skill manager, safety,
+                            policy trait, hand synergies, state/hash, telemetry,
+                            channels, config, redaction, DeepSeek M3 protocol
   simbot-cli/               `simbot` binary, doctor, sim-check, capture, view,
-                            observe (M3 protocol capture/evaluation), probe
+                            observe (M3), run (M4 control loop), probe
 tests/
   recorded_deepseek/        synthetic replay bundles; no live keys/account data
 docs/
@@ -176,8 +253,6 @@ docs/
 scripts/check               CI-ready formatting, lint, and test command
 NOTICE                      third-party and project asset notices
 ```
-
-## Checks and tests
 
 The offline check commands are:
 
@@ -198,6 +273,11 @@ suite covers M1 cube physics/calibration/contact turn/oracle isolation, M2
 robot topology/home stability/IK/stereo rendering/view isolation, and M3
 protocol parsing/validation, JPEG encoding, prompt payloads, retries/backoff,
 key redaction, replay, oracle scoring, retry feedback, and the `observe` CLI.
+M4 coverage includes compiler orientation/role/decomposition rules, skill
+preconditions/TTL/completion/timeout/blocked re-anchoring, every safety fault
+class, deadline skipping and timing percentiles, scripted IK/PD/hand controls,
+safe primitives, deterministic state hashes, stop priority, and no-cheat
+writes.
 Two loopback mock-server tests are marked
 `#[ignore = "requires loopback socket permission"]` because this sandbox denies
 loopback socket binding; both pass where loopback is allowed.
@@ -214,6 +294,9 @@ cargo run -p simbot-cli -- observe --output captures/m3
 cargo run -p simbot-cli -- observe --scramble d-layer --output captures/m3-d
 cargo run -p simbot-cli -- observe --replay tests/recorded_deepseek/m3_valid_bundle.json --scramble d-layer --output captures/m3-replay
 cargo run -p simbot-cli -- view
+cargo run -p simbot-cli -- run
+cargo run -p simbot-cli -- run --verify-replay
+cargo run -p simbot-cli -- run --mode paced --idle-only --max-ticks 3
 ```
 
 ### Running the robot in MuJoCo
@@ -234,7 +317,30 @@ cargo run -p simbot-cli -- view
   `simulate assets/robots/simbot/scene.xml`.
 - Headless simulation check with the robot at home:
   `cargo run -p simbot-cli -- sim-check`.
-- Headless stereo eye capture: `cargo run -p simbot-cli -- capture --poses 3 --output captures`.
+- Headless stereo eye capture:
+  `cargo run -p simbot-cli -- capture --poses 3 --output captures`.
+
+### `run` (M4)
+
+`run` loads the robot scene and runs the 50 Hz control loop over 10 x 2 ms
+physics substeps. By default it executes the deterministic safe-primitive
+sequence (`hand_open`, `hand_close`, `hand_open`, `move_ee`, `touch_cube`,
+`home`) and prints:
+
+- tick work p50/p95/p99/max and the number of ticks over the 20 ms budget;
+- paced missed/skipped slots, never replayed as catch-up bursts;
+- completed/failed/rejected skill counts and any latched safety faults;
+- maximum contact force/penetration and the strongest contact pair;
+- the final SHA-256 state hash and complete no-cheat counters.
+
+Options:
+
+- `--mode headless|paced` selects fast execution or absolute-deadline pacing;
+- `--max-ticks <N>` bounds normal ticks (a safety emergency hold may add at
+  most one);
+- `--idle-only` runs the safe hold without primitives (useful for pacing);
+- `--verify-replay` executes the same seeded script twice and requires matching
+  state hashes.
 
 ### `observe` (M3)
 
@@ -256,8 +362,8 @@ validates both. It writes to `--output <DIR>` (default `captures/m3`):
 Use `--replay <FILE>` to run without a key or network through the same strict
 parser/validator, `--max-moves <N>` to bound the plan, and
 `--validation-retries <N>` to control model-output retry attempts. The
-capture/request path is entirely off any robot control loop (M4 adds the loop),
-and the simulator oracle is used only for local evaluation, never in requests.
+capture/request path runs synchronously outside the robot control loop, and the
+simulator oracle is used only for local evaluation, never in requests.
 
 ### `sim-check`, `capture`, `view`, and later commands
 
@@ -270,10 +376,12 @@ and the simulator oracle is used only for local evaluation, never in requests.
   `manifest.json` under `--output` (default `captures/`).
 - `view` is an optional winit/glutin/egui debug viewer reading copied snapshots
   through a non-blocking latest-wins slot. It is not part of perception.
+- `run` executes the M4 control runtime in headless or paced mode as described
+  above.
 - `doctor` reports Rust/Cargo, MuJoCo FFI, clang/libclang, OpenGL/EGL, key
   presence/permission warnings (never the key), and config validation.
-- `run`, `solve --seed <SEED>`, and `eval` remain later-milestone placeholders
-  and exit 2 without simulation or network calls.
+- `solve --seed <SEED>` and `eval` remain later-milestone placeholders and exit
+  2 without simulation or network calls.
 
 ## Configuration and key handling
 
@@ -299,4 +407,6 @@ and upstream Apache-2.0 license under `assets/cube/`; see
 and scene assets under `assets/robots/simbot/`; no third-party Menagerie or
 Shadow Hand files are vendored. M3 adds project-owned code and synthetic replay
 fixtures under `tests/recorded_deepseek/`; no live account data or API keys are
-stored in the repository.
+stored in the repository. M4 adds only project-owned code, tests, and
+configuration plus the external `nalgebra` Cargo dependency; no new asset or
+test fixture is vendored.

@@ -51,6 +51,15 @@ Project-owned M3 protocol fixtures (Apache-2.0)
   private account data. Live M3 evidence recorded in docs/milestones/M3.md is
   limited to sanitized metrics, hashes, and timings.
 
+Project-owned M4 control code and configuration (Apache-2.0)
+-------------------------------------------------------------
+- crates/simbot-core/src/{contracts,state,compiler,skill,safety,policy,
+  hands,telemetry,control,channel,state_hash}.rs
+- crates/simbot-sim/src/{policy,control}.rs
+- crates/simbot-cli/src/run.rs, configs/control.toml, configs/skills.toml
+- M4 adds no vendored assets, fixtures, or live service data. `nalgebra` is an
+  external Cargo dependency and is not redistributed as vendored source.
+
 Project-owned robot assets (M2, Apache-2.0)
 -------------------------------------------
 - assets/robots/simbot/upper_body.xml: fixed pedestal and torso, 2-DoF neck,

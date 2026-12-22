@@ -14,12 +14,15 @@ use crate::{
         BIAS_AFFINE, ContactSample, INTEGRATOR_DISCRETE, JOINT_BALL,
         JOINT_FREE, JOINT_HINGE, MujocoData, MujocoModel, MujocoSnapshot,
     },
+    ik::{ArmKinematics, ArmSide},
     rng::DeterministicRng,
     state::{
-        ContactMetrics, ContactSummary, CubeState, HingeAngle, JointState,
-        RobotState, StateSnapshot,
+        ActuatorForceState, ContactMetrics, ContactSummary, CubeState,
+        EndEffectorState, HingeAngle, JointState, JointTorqueState, RobotState,
+        StateSnapshot,
     },
 };
+use simbot_core::deepseek::protocol::Face;
 
 /// Errors returned while loading or driving a simulation world.
 #[derive(Debug, Error)]
@@ -53,6 +56,23 @@ pub enum WorldError {
     /// The requested body index is out of range.
     #[error("body index {0} out of range")]
     BodyIndex(usize),
+    /// Model-derived arm kinematics could not be initialized.
+    #[error("failed to initialize robot kinematics: {0}")]
+    Kinematics(String),
+    /// Control vector length does not match the model.
+    #[error("expected {expected} actuator controls, got {actual}")]
+    ControlCount {
+        /// Number of controls in the model.
+        expected: usize,
+        /// Number supplied.
+        actual: usize,
+    },
+    /// A control target was NaN or infinite.
+    #[error("actuator `{name}` received a non-finite control value")]
+    NonFiniteControl {
+        /// Actuator name.
+        name: String,
+    },
 }
 
 /// Cube topology discovered from a loaded MuJoCo model.
@@ -131,9 +151,13 @@ pub struct World {
     model: Arc<MujocoModel>,
     data: MujocoData,
     cube: CubeLayout,
+    kinematics: Option<ArmKinematics>,
     seed: u64,
     rng: DeterministicRng,
     sequence: u64,
+    control_writes: u64,
+    qpos_writes: u64,
+    qvel_writes: u64,
 }
 
 impl std::fmt::Debug for World {
@@ -165,14 +189,26 @@ impl World {
         } else {
             data.reset(&model);
         }
+        let kinematics =
+            if model.find_body("robot_base").is_some() {
+                Some(ArmKinematics::from_model(&model).map_err(|error| {
+                    WorldError::Kinematics(error.to_string())
+                })?)
+            } else {
+                None
+            };
         Ok(Self {
             scene_path,
             model,
             data,
             cube,
+            kinematics,
             seed,
             rng: DeterministicRng::new(seed),
             sequence: 0,
+            control_writes: 0,
+            qpos_writes: 0,
+            qvel_writes: 0,
         })
     }
 
@@ -199,6 +235,25 @@ impl World {
     /// Number of physics steps since the last reset.
     pub fn sequence(&self) -> u64 {
         self.sequence
+    }
+
+    /// Number of accepted control-vector writes through the sole world path.
+    pub fn control_write_count(&self) -> u64 {
+        self.control_writes
+    }
+
+    /// Number of direct generalized-position writes (always zero in runtime
+    /// control). `World` exposes no mutable `qpos` API, so this is a static
+    /// API-audit field rather than live write instrumentation.
+    pub fn qpos_write_count(&self) -> u64 {
+        self.qpos_writes
+    }
+
+    /// Number of direct generalized-velocity writes (always zero in runtime
+    /// control). `World` exposes no mutable `qvel` API, so this is a static
+    /// API-audit field rather than live write instrumentation.
+    pub fn qvel_write_count(&self) -> u64 {
+        self.qvel_writes
     }
 
     /// Read-only access to the compiled MuJoCo model.
@@ -278,10 +333,41 @@ impl World {
 
     /// Set all actuator controls to zero.
     pub fn zero_controls(&mut self) {
-        let nu = self.model.nu();
-        for index in 0..nu {
-            self.data.set_ctrl(&self.model, index, 0.0);
+        let controls = vec![0.0; self.model.nu()];
+        let _ = self.write_controls(&controls);
+    }
+
+    /// Write one complete actuator control vector.
+    ///
+    /// This is the sole low-level `data.ctrl` write path used by the control
+    /// loop and legacy composition-root helpers. The control loop calls it
+    /// exactly once per tick after policy and safety filtering.
+    pub fn write_controls(
+        &mut self,
+        controls: &[f64],
+    ) -> Result<(), WorldError> {
+        let expected = self.model.nu();
+        if controls.len() != expected {
+            return Err(WorldError::ControlCount {
+                expected,
+                actual: controls.len(),
+            });
         }
+        for (index, &value) in controls.iter().enumerate() {
+            if !value.is_finite() {
+                return Err(WorldError::NonFiniteControl {
+                    name: self
+                        .model
+                        .actuator_name(index)
+                        .unwrap_or_else(|| format!("actuator_{index}")),
+                });
+            }
+        }
+        for (index, &value) in controls.iter().enumerate() {
+            self.data.set_ctrl(&self.model, index, value);
+        }
+        self.control_writes = self.control_writes.saturating_add(1);
+        Ok(())
     }
 
     /// Set an actuator control by name.
@@ -294,7 +380,9 @@ impl World {
             .model
             .find_actuator(name)
             .ok_or_else(|| WorldError::UnknownActuator(name.to_owned()))?;
-        self.data.set_ctrl(&self.model, id, value);
+        let mut controls = self.controls().to_vec();
+        controls[id] = value;
+        self.write_controls(&controls)?;
         Ok(())
     }
 
@@ -308,7 +396,9 @@ impl World {
         if id >= nu {
             return Err(WorldError::ActuatorIndex { index: id, nu });
         }
-        self.data.set_ctrl(&self.model, id, value);
+        let mut controls = self.controls().to_vec();
+        controls[id] = value;
+        self.write_controls(&controls)?;
         Ok(())
     }
 
@@ -322,35 +412,43 @@ impl World {
         self.model.find_body("robot_base").is_some()
     }
 
-    /// Set every position actuator to its joint's reference (home) angle.
-    ///
-    /// This writes actuator controls only; it never writes `qpos` or `qvel`.
-    pub fn apply_home_controls(&mut self) {
+    /// Build the position-actuator control vector for the model home pose.
+    pub fn home_controls(&self) -> Vec<f64> {
         let home = self.home_qpos();
         let qpos0 = if home.is_none() {
             Some(self.model.qpos0())
         } else {
             None
         };
-        for actuator in 0..self.model.nu() {
-            if self.model.actuator_biastype(actuator) != Some(BIAS_AFFINE) {
-                continue;
-            }
-            let Some(joint) = self.model.actuator_joint(actuator) else {
-                continue;
-            };
-            let Some(qpos_adr) = self.model.joint_qposadr(joint) else {
-                continue;
-            };
-            let target = home
-                .as_ref()
-                .and_then(|qpos| qpos.get(qpos_adr).copied())
-                .or_else(|| {
-                    qpos0.as_ref().and_then(|qpos| qpos.get(qpos_adr).copied())
-                })
-                .unwrap_or(0.0);
-            self.data.set_ctrl(&self.model, actuator, target);
-        }
+        (0..self.model.nu())
+            .map(|actuator| {
+                if self.model.actuator_biastype(actuator) != Some(BIAS_AFFINE) {
+                    return 0.0;
+                }
+                let Some(joint) = self.model.actuator_joint(actuator) else {
+                    return 0.0;
+                };
+                let Some(qpos_adr) = self.model.joint_qposadr(joint) else {
+                    return 0.0;
+                };
+                home.as_ref()
+                    .and_then(|qpos| qpos.get(qpos_adr).copied())
+                    .or_else(|| {
+                        qpos0
+                            .as_ref()
+                            .and_then(|qpos| qpos.get(qpos_adr).copied())
+                    })
+                    .unwrap_or(0.0)
+            })
+            .collect()
+    }
+
+    /// Set every position actuator to its joint's reference (home) angle.
+    ///
+    /// This writes actuator controls only; it never writes `qpos` or `qvel`.
+    pub fn apply_home_controls(&mut self) {
+        let controls = self.home_controls();
+        let _ = self.write_controls(&controls);
     }
 
     /// Hold the arms and hands at home while commanding a neck pose.
@@ -359,9 +457,16 @@ impl World {
         pan_rad: f64,
         tilt_rad: f64,
     ) -> Result<(), WorldError> {
-        self.apply_home_controls();
-        self.set_actuator("neck_pan", pan_rad)?;
-        self.set_actuator("neck_tilt", tilt_rad)?;
+        let pan = self.model.find_actuator("neck_pan").ok_or_else(|| {
+            WorldError::UnknownActuator("neck_pan".to_owned())
+        })?;
+        let tilt = self.model.find_actuator("neck_tilt").ok_or_else(|| {
+            WorldError::UnknownActuator("neck_tilt".to_owned())
+        })?;
+        let mut controls = self.home_controls();
+        controls[pan] = pan_rad;
+        controls[tilt] = tilt_rad;
+        self.write_controls(&controls)?;
         Ok(())
     }
 
@@ -446,6 +551,7 @@ impl World {
             return None;
         }
         let mut joints = Vec::new();
+        let mut gravity_bias_torques_nm = Vec::new();
         let mut neck_pan_rad = None;
         let mut neck_tilt_rad = None;
         for joint in self.robot_joint_ids() {
@@ -466,17 +572,29 @@ impl World {
             } else if name == "neck_tilt" {
                 neck_tilt_rad = Some(position_rad);
             }
+            let torque_nm = self
+                .model
+                .joint_dofadr(joint)
+                .and_then(|dof| self.data.qfrc_bias(&self.model).get(dof))
+                .copied()
+                .unwrap_or(f64::NAN);
             joints.push(JointState {
                 joint_id: joint,
-                name,
+                name: name.clone(),
                 position_rad,
                 velocity_rad_s,
+            });
+            gravity_bias_torques_nm.push(JointTorqueState {
+                joint_id: joint,
+                name,
+                torque_nm,
             });
         }
         Some(RobotState {
             joints,
             neck_pan_rad,
             neck_tilt_rad,
+            gravity_bias_torques_nm,
         })
     }
 
@@ -492,6 +610,7 @@ impl World {
             && data.xmat(model).iter().all(|v| v.is_finite())
             && data.xipos(model).iter().all(|v| v.is_finite())
             && data.ximat(model).iter().all(|v| v.is_finite())
+            && data.qfrc_bias(model).iter().all(|v| v.is_finite())
     }
 
     /// Compact contact metrics for one-step checks.
@@ -591,13 +710,38 @@ impl World {
                 joint.position_rad.is_finite()
                     && joint.velocity_rad_s.is_finite()
             });
+            finite &= robot
+                .gravity_bias_torques_nm
+                .iter()
+                .all(|torque| torque.torque_nm.is_finite());
         }
+
+        let end_effectors = self.end_effector_states(robot.as_ref());
+        finite &= end_effectors.iter().flatten().all(end_effector_is_finite);
+
+        let actuator_forces = data
+            .actuator_force(model)
+            .iter()
+            .enumerate()
+            .map(|(actuator_id, &force_nm)| {
+                finite &= force_nm.is_finite();
+                ActuatorForceState {
+                    actuator_id,
+                    name: model
+                        .actuator_name(actuator_id)
+                        .unwrap_or_else(|| format!("actuator_{actuator_id}")),
+                    force_nm,
+                }
+            })
+            .collect();
 
         StateSnapshot {
             sequence: self.sequence,
             sim_time: data.time(),
             cube,
             robot,
+            end_effectors,
+            actuator_forces,
             contacts,
             total_contacts: raw_contacts.len(),
             active_contacts,
@@ -619,10 +763,58 @@ impl World {
                 .model
                 .joint_name(joint)
                 .unwrap_or_else(|| format!("joint_{joint}"));
+            let face = hinge_face(&name);
             result.push(HingeAngle {
                 joint_id: joint,
                 name,
+                face,
                 angle_rad: qpos.get(adr).copied().unwrap_or(f64::NAN),
+            });
+        }
+        result
+    }
+
+    fn end_effector_states(
+        &self,
+        robot: Option<&RobotState>,
+    ) -> [Option<EndEffectorState>; 2] {
+        let (Some(robot), Some(kinematics)) = (robot, self.kinematics.as_ref())
+        else {
+            return [None, None];
+        };
+        let mut result = [None, None];
+        for side in ArmSide::ALL {
+            let body_names = [
+                format!("{}_arm_shoulder_yaw", side.as_str()),
+                format!("{}_arm_shoulder_pitch", side.as_str()),
+                format!("{}_arm_shoulder_roll", side.as_str()),
+                format!("{}_arm_elbow", side.as_str()),
+                format!("{}_arm_forearm_roll", side.as_str()),
+                format!("{}_arm_wrist_pitch", side.as_str()),
+                format!("{}_arm_wrist_roll", side.as_str()),
+            ];
+            let mut positions = [0.0; 7];
+            let mut complete = true;
+            for (slot, name) in body_names.iter().enumerate() {
+                match robot.joints.iter().find(|joint| joint.name == *name) {
+                    Some(joint) => positions[slot] = joint.position_rad,
+                    None => complete = false,
+                }
+            }
+            if !complete {
+                continue;
+            }
+            let fk = kinematics.forward(side, &positions);
+            let rotation = fk.palm_rotation;
+            result[side.index()] = Some(EndEffectorState {
+                position_m: fk.palm_position_m,
+                palm_normal: [rotation[0][1], rotation[1][1], rotation[2][1]],
+                finger_direction: [
+                    -rotation[0][2],
+                    -rotation[1][2],
+                    -rotation[2][2],
+                ],
+                palm_rotation: rotation,
             });
         }
         result
@@ -1611,6 +1803,38 @@ fn state_snapshot_finite(cube: &CubeState, time: f64) -> bool {
             .hinge_angles
             .iter()
             .all(|hinge| hinge.angle_rad.is_finite())
+}
+
+fn hinge_face(name: &str) -> Option<Face> {
+    match name {
+        "pZ" => Some(Face::U),
+        "nZ" => Some(Face::D),
+        "nY" => Some(Face::F),
+        "pY" => Some(Face::B),
+        "pX" => Some(Face::R),
+        "nX" => Some(Face::L),
+        _ => None,
+    }
+}
+
+fn end_effector_is_finite(end_effector: &EndEffectorState) -> bool {
+    end_effector
+        .position_m
+        .iter()
+        .all(|value| value.is_finite())
+        && end_effector
+            .palm_normal
+            .iter()
+            .all(|value| value.is_finite())
+        && end_effector
+            .finger_direction
+            .iter()
+            .all(|value| value.is_finite())
+        && end_effector
+            .palm_rotation
+            .iter()
+            .flatten()
+            .all(|value| value.is_finite())
 }
 
 fn identity3() -> [[f64; 3]; 3] {

@@ -4,13 +4,18 @@
 //! robot, 500 Hz stepping, state snapshots, no-cheat and topology audits,
 //! home-pose stability checks, model-derived arm IK, offscreen stereo eye
 //! rendering, an optional debug viewer, and an isolated facelet oracle for
-//! tests and evaluation. All `unsafe` MuJoCo/EGL/GL access stays in [`ffi`].
+//! tests and evaluation. M4 adds the single-owner 50 Hz control runtime,
+//! scripted IK/PD policy with gravity compensation, hand synergies, and
+//! safety-filtered actuator writes. All `unsafe` MuJoCo/EGL/GL access stays
+//! in [`ffi`].
 
 pub mod camera;
+pub mod control;
 pub mod ffi;
 pub mod ik;
 pub mod model;
 pub mod oracle;
+pub mod policy;
 pub mod rng;
 pub mod state;
 pub mod viewer;
@@ -18,6 +23,10 @@ pub mod viewer;
 pub use camera::{
     CameraError, CameraFrame, CameraWorker, OffscreenRenderer, RenderOptions,
     RgbImage,
+};
+pub use control::{
+    ControlRunOptions, ControlRunReport, ControlRuntime, ControlRuntimeError,
+    safe_primitive_goals, validate_runtime_config,
 };
 pub use ffi::{
     CameraAction, FreeCamera, FreeCameraController, MujocoBuildInfo,
@@ -32,10 +41,12 @@ pub use model::{
     CameraInfo, RobotStabilityReport, RobotTopology, SceneAudit,
     StabilityReport, World, WorldError,
 };
+pub use policy::ScriptedPolicy;
 pub use rng::DeterministicRng;
 pub use state::{
-    ContactMetrics, ContactSummary, CubeState, HingeAngle, JointState,
-    RobotState, StateSnapshot,
+    ActuatorForceState, ContactMetrics, ContactSummary, CubeState,
+    EndEffectorState, HingeAngle, JointState, JointTorqueState, RobotState,
+    StateSnapshot,
 };
 pub use viewer::{SnapshotSlot, Viewer, ViewerControl, ViewerError};
 

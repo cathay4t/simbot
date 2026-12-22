@@ -324,7 +324,7 @@ struct RenderRequest {
     snapshot: MujocoSnapshot,
     cameras: Vec<String>,
     options: RenderOptions,
-    reply: mpsc::Sender<Result<Vec<CameraFrame>, CameraError>>,
+    reply: mpsc::SyncSender<Result<Vec<CameraFrame>, CameraError>>,
 }
 
 /// Dedicated render thread that owns its EGL/MuJoCo render context.
@@ -332,7 +332,7 @@ struct RenderRequest {
 /// Requests carry owned snapshots, so the simulation thread never shares its
 /// `mjData` or holds a lock while OpenGL renders.
 pub struct CameraWorker {
-    tx: Option<mpsc::Sender<RenderRequest>>,
+    tx: Option<mpsc::SyncSender<RenderRequest>>,
     handle: Option<JoinHandle<()>>,
 }
 
@@ -343,8 +343,8 @@ impl CameraWorker {
         width: usize,
         height: usize,
     ) -> Result<Self, CameraError> {
-        let (tx, rx) = mpsc::channel::<RenderRequest>();
-        let (ready_tx, ready_rx) = mpsc::channel::<Result<(), String>>();
+        let (tx, rx) = mpsc::sync_channel::<RenderRequest>(1);
+        let (ready_tx, ready_rx) = mpsc::sync_channel::<Result<(), String>>(1);
         let handle = thread::Builder::new()
             .name("simbot-camera".to_owned())
             .spawn(move || {
@@ -414,7 +414,7 @@ impl CameraWorker {
         mpsc::Receiver<Result<Vec<CameraFrame>, CameraError>>,
         CameraError,
     > {
-        let (reply, rx) = mpsc::channel();
+        let (reply, rx) = mpsc::sync_channel(1);
         self.tx
             .as_ref()
             .ok_or_else(|| {

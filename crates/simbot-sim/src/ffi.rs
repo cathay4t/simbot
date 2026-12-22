@@ -957,6 +957,39 @@ impl MujocoModel {
         Some(out)
     }
 
+    /// Position-actuator proportional gain from `actuator_gainprm`.
+    ///
+    /// The runtime robot uses scalar affine position actuators, whose first
+    /// gain parameter is the joint-space stiffness.
+    pub fn actuator_gain(&self, actuator_id: usize) -> Option<f64> {
+        if actuator_id >= self.nu() {
+            return None;
+        }
+        let pointer = self.model().actuator_gainprm;
+        if pointer.is_null() {
+            return None;
+        }
+        // SAFETY: `actuator_id` is within `nu`; `actuator_gainprm` contains
+        // `nu * mjNGAIN` values, and element zero is the scalar gain.
+        Some(unsafe { *pointer.add(actuator_id * mjNGAIN as usize) })
+    }
+
+    /// Velocity damping magnitude from `actuator_biasprm[2]`.
+    pub fn actuator_velocity_damping(&self, actuator_id: usize) -> Option<f64> {
+        if actuator_id >= self.nu() {
+            return None;
+        }
+        let pointer = self.model().actuator_biasprm;
+        if pointer.is_null() {
+            return None;
+        }
+        // For an affine position actuator, bias parameters are laid out as
+        // `[0, -kp, -kv, ...]`; the velocity coefficient is index two.
+        // SAFETY: `actuator_id` is within `nu`; `actuator_biasprm` contains
+        // `nu * mjNBIAS` values and index two is the velocity coefficient.
+        Some(unsafe { -*pointer.add(actuator_id * mjNBIAS as usize + 2) })
+    }
+
     /// Find a camera id by name.
     pub fn find_camera(&self, name: &str) -> Option<usize> {
         self.find_object(mjtObj_mjOBJ_CAMERA, name)
@@ -1282,8 +1315,19 @@ impl MujocoData {
         self.slice(model, pointer, model.nu())
     }
 
-    /// Set one actuator control. Runtime scenes have zero actuators; this is
-    /// used by test fixtures and later control layers.
+    /// Bias generalized force (gravity, Coriolis, and centrifugal terms).
+    pub fn qfrc_bias<'a>(&'a self, model: &'a MujocoModel) -> &'a [f64] {
+        self.assert_model(model);
+        // SAFETY: `self.raw` is valid.
+        let pointer = unsafe { (*self.raw).qfrc_bias };
+        self.slice(model, pointer, model.nv())
+    }
+
+    /// Set one actuator control.
+    ///
+    /// The M4 runtime reaches this only through [`crate::World::write_controls`]
+    /// after policy and safety filtering. Direct calls outside that path are
+    /// limited to M1 calibration/test fixtures.
     pub fn set_ctrl(&mut self, model: &MujocoModel, index: usize, value: f64) {
         self.assert_model(model);
         assert!(

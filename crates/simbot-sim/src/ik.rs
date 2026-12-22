@@ -8,6 +8,7 @@
 
 use std::f64::consts::PI;
 
+use nalgebra::{Matrix6, SMatrix, Vector6};
 use thiserror::Error;
 
 use crate::{
@@ -18,35 +19,7 @@ use crate::{
 /// Cube centre in the M2 robot scene's home keyframe (m).
 pub const CUBE_CENTER_M: [f64; 3] = [0.0, -0.12, 0.0285];
 
-/// Left or right arm.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum ArmSide {
-    /// Robot's left arm (-X side when facing +Y).
-    Left,
-    /// Robot's right arm (+X side when facing +Y).
-    Right,
-}
-
-impl ArmSide {
-    /// Both arms in a fixed order.
-    pub const ALL: [ArmSide; 2] = [ArmSide::Left, ArmSide::Right];
-
-    /// Stable lowercase prefix used in MJCF names.
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Left => "left",
-            Self::Right => "right",
-        }
-    }
-
-    /// Sign of the arm's X side (+1 for right, -1 for left).
-    pub fn x_sign(self) -> f64 {
-        match self {
-            Self::Left => -1.0,
-            Self::Right => 1.0,
-        }
-    }
-}
+pub use simbot_core::contracts::ArmSide;
 
 /// IK/kinematics failure.
 #[derive(Debug, Error, Clone, PartialEq)]
@@ -456,40 +429,26 @@ impl ArmKinematics {
                 });
             }
             let (jp, jr) = self.numerical_jacobian(side, &q, &fk);
-            let mut j = [[0.0_f64; 7]; 6];
-            for row in 0..3 {
-                for col in 0..7 {
-                    j[row][col] = jp[row][col];
-                    j[row + 3][col] = ori_weight * jr[row][col];
+            let jacobian = SMatrix::<f64, 6, 7>::from_fn(|row, col| {
+                if row < 3 {
+                    jp[row][col]
+                } else {
+                    ori_weight * jr[row - 3][col]
                 }
-            }
-            let mut e = [0.0_f64; 6];
-            for row in 0..3 {
-                e[row] = ep[row];
-                e[row + 3] = ori_weight * er[row];
-            }
-            let mut a = [[0.0_f64; 6]; 6];
-            for row in 0..6 {
-                for col in 0..6 {
-                    let mut sum = 0.0;
-                    for k in 0..7 {
-                        sum += j[row][k] * j[col][k];
-                    }
-                    if row == col {
-                        sum += damping;
-                    }
-                    a[row][col] = sum;
+            });
+            let error = Vector6::from_fn(|row, _| {
+                if row < 3 {
+                    ep[row]
+                } else {
+                    ori_weight * er[row - 3]
                 }
-            }
-            let y = solve_linear_6(a, e)?;
+            });
+            let normal =
+                jacobian * jacobian.transpose() + Matrix6::identity() * damping;
+            let y = normal.lu().solve(&error)?;
+            let dq_vector = jacobian.transpose() * y;
             let mut dq = [0.0_f64; 7];
-            for col in 0..7 {
-                let mut sum = 0.0;
-                for row in 0..6 {
-                    sum += j[row][col] * y[row];
-                }
-                dq[col] = sum;
-            }
+            dq.copy_from_slice(dq_vector.as_slice());
             let step = norm7(dq);
             if step > 0.2 {
                 for value in &mut dq {
@@ -913,47 +872,6 @@ fn rotation_error_vector(
     } else {
         [angle, 0.0, 0.0]
     }
-}
-
-fn solve_linear_6(mut a: [[f64; 6]; 6], mut b: [f64; 6]) -> Option<[f64; 6]> {
-    for col in 0..6 {
-        let mut pivot = col;
-        let mut pivot_value = a[col][col].abs();
-        for (row, values) in a.iter().enumerate().skip(col + 1) {
-            let value = values[col].abs();
-            if value > pivot_value {
-                pivot = row;
-                pivot_value = value;
-            }
-        }
-        if pivot_value < 1.0e-12 {
-            return None;
-        }
-        if pivot != col {
-            a.swap(col, pivot);
-            b.swap(col, pivot);
-        }
-        let diagonal = a[col][col];
-        for row in (col + 1)..6 {
-            let factor = a[row][col] / diagonal;
-            if factor == 0.0 {
-                continue;
-            }
-            for k in col..6 {
-                a[row][k] -= factor * a[col][k];
-            }
-            b[row] -= factor * b[col];
-        }
-    }
-    let mut x = [0.0; 6];
-    for row in (0..6).rev() {
-        let mut sum = b[row];
-        for col in (row + 1)..6 {
-            sum -= a[row][col] * x[col];
-        }
-        x[row] = sum / a[row][row];
-    }
-    Some(x)
 }
 
 fn segment_aabb_distance(

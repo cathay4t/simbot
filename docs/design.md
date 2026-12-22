@@ -785,14 +785,17 @@ commands:
 
 ### 8.6 State Layer and oracle isolation
 
-`StateSnapshot` is a coherent, timestamped snapshot containing:
+`StateSnapshot` is a coherent physical snapshot containing:
 
-- sequence number, simulation time, wall-clock read time, stale flag;
-- joint positions, velocities, actuator forces;
-- left/right end-effector poses and hand states;
-- cube physical pose and velocity;
-- contact summaries (force, penetration, bodies);
-- active skill/phase and safety faults.
+- sequence number and simulation time;
+- joint positions/velocities, gravity-bias torques, and actuator forces;
+- left/right end-effector poses and scalar hand joints;
+- cube physical pose, velocity, and typed center-hinge angles;
+- contact summaries (force, penetration, bodies) and finite-state status.
+
+The safety boundary receives a monotonic snapshot age and marks stale state;
+the M4 `TaskObservation` adds active skill/phase and latched safety faults
+without exposing any oracle facelets.
 
 The simulator facelet oracle extracts actual cube facelets from MuJoCo for
 tests, evaluation, and failure analysis only. It is a separate module and is
@@ -835,12 +838,25 @@ simbot/
       build.rs               # pkg-config + bindgen against MuJoCo 4.x
       src/ffi.rs             # the one unsafe FFI boundary
       src/model.rs           # model loading, joint/actuator lookup, stepping
-      src/state.rs           # StateSnapshot extraction
+      src/state.rs           # re-exports canonical core state contracts
+      src/policy.rs          # scripted DLS IK/PD policy + hand synergies
+      src/control.rs         # single-owner 50 Hz runtime + safe primitives
       src/oracle.rs          # eval/test facelet oracle, isolated
       src/camera.rs          # offscreen left/right eye rendering
       src/viewer.rs          # optional off-loop viewer
     simbot-core/             # pure domain and layer logic, network client
       src/config.rs          # typed config loading/validation
+      src/contracts.rs       # State/Task/Skill/Control/Safety contracts
+      src/state.rs           # canonical physical StateSnapshot types
+      src/state_hash.rs      # deterministic SHA-256 state hashing
+      src/compiler.rs        # CommandCompiler (orientation/roles/reorient)
+      src/skill.rs           # SkillManager + completion/retry/re-anchoring
+      src/safety.rs          # authoritative limits, faults, safe hold
+      src/policy.rs          # Policy trait and error contract
+      src/hands.rs           # deterministic hand synergy targets
+      src/telemetry.rs       # headless/paced scheduler + timing telemetry
+      src/control.rs         # latest-wins/bounded control handle
+      src/channel.rs         # bounded queue and latest-wins primitives
       src/deepseek/
         protocol.rs          # CubeObservation/SolvePlan contracts + validation
         encode.rs            # resize/JPEG/SHA-256 image payloads
@@ -848,13 +864,8 @@ simbot/
         client.rs, http.rs   # retrying chat client, metadata, redaction
         replay.rs            # recorded-response replay transport
         evaluation.rs        # offline oracle-scoring helper (not in requests)
-      src/contracts.rs       # planned Task/Skill/Control contracts (M4+)
-      src/task/              # SolveCubeTask, view capture, replanning (M6)
-      src/skill/             # SkillManager, manifest, completion (M4/M5)
-      src/control/           # 50 Hz loop logic, IK/impedance, observation (M4)
-      src/safety/            # limits, contact/drop/watchdogs (M4)
-      src/cube/              # notation parser and validation only, no solver
     simbot-cli/              # binary `simbot`, composition root, eval harness
+      src/run.rs             # M4 headless/paced safe-primitive runtime report
       src/observe.rs         # M3 ObserveCube/PlanSolve protocol command
       src/protocol_capture.rs # M3 test-only six-view protocol capture
       src/main.rs            # CLI: run, observe, solve, eval, probe, doctor
@@ -875,8 +886,8 @@ simbot/
 
 | Crate | Responsibility | Must not contain |
 | --- | --- | --- |
-| `simbot-sim` | MuJoCo FFI, MJCF loading, physics, cameras, state/oracle extraction, optional viewer | DeepSeek, task planning, cube solver, actuator logic outside owned sim |
-| `simbot-core` | Contracts, Task, Skill, Control, Safety, command compiler, DeepSeek client and validation | `unsafe` MuJoCo calls, direct rendering, deterministic cube solver |
+| `simbot-sim` | MuJoCo FFI, MJCF loading, physics, cameras/state extraction, scripted policy/control runtime, optional viewer | DeepSeek, task planning, cube solver, unguarded actuator writers |
+| `simbot-core` | State/command contracts, Skill, Safety, compiler, telemetry, policy trait, DeepSeek client and validation | `unsafe` MuJoCo calls, direct rendering, deterministic cube solver |
 | `simbot-cli` | Wiring, config, CLI, logging, evaluation, replay modes | Duplicated layer logic, solver code |
 
 Keeping MuJoCo FFI behind `simbot-sim` follows the microduck-rust-rl pattern:

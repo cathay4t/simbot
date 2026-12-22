@@ -1,7 +1,8 @@
 //! Typed configuration skeletons for simbot.
 //!
-//! M0 ships the four config files and validates their structure so later
-//! milestones can add behavior without changing the file layout.
+//! M0 shipped the four config files and validated their structure. M4
+//! calibrates and validates the control gains, safety thresholds, and trusted
+//! skill capability manifest used by the runtime control layers.
 
 use std::{
     collections::BTreeMap,
@@ -11,6 +12,8 @@ use std::{
 
 use serde::Deserialize;
 use thiserror::Error;
+
+use crate::contracts::SkillKind;
 
 /// The four configuration files expected in the config directory.
 pub const CONFIG_FILES: [&str; 4] = [
@@ -219,6 +222,8 @@ pub struct ControlLimits {
     pub max_actuator_torque_nm: f64,
     /// Maximum action rate in radians per second.
     pub max_action_rate_rad_s: f64,
+    /// Conservative wrist/palm target radius from the robot base (m).
+    pub max_ee_reach_m: f64,
 }
 
 /// Safety thresholds.
@@ -227,12 +232,18 @@ pub struct ControlLimits {
 pub struct SafetyConfig {
     /// Maximum permitted contact force in newtons.
     pub max_contact_force_n: f64,
+    /// Contact force at which an active skill pauses as physically blocked.
+    pub blocked_contact_force_n: f64,
     /// Maximum permitted penetration in metres.
     pub max_penetration_m: f64,
     /// Maximum permitted cube speed in metres per second.
     pub max_cube_speed_m_s: f64,
     /// Maximum state age in milliseconds before a watchdog fault.
     pub state_timeout_ms: f64,
+    /// Cube-center height below which the cube is considered dropped (m).
+    pub min_cube_height_m: f64,
+    /// Maximum time without measured skill progress before a stall fault.
+    pub max_skill_stall_ms: f64,
 }
 
 /// Skill manifest from `skills.toml`.
@@ -429,10 +440,28 @@ fn validate_control(
         "limits.max_action_rate_rad_s",
     )?;
     require_positive_finite(
+        config.limits.max_ee_reach_m,
+        path,
+        "limits.max_ee_reach_m",
+    )?;
+    require_positive_finite(
         config.safety.max_contact_force_n,
         path,
         "safety.max_contact_force_n",
     )?;
+    require_positive_finite(
+        config.safety.blocked_contact_force_n,
+        path,
+        "safety.blocked_contact_force_n",
+    )?;
+    if config.safety.blocked_contact_force_n
+        >= config.safety.max_contact_force_n
+    {
+        return Err(validation_error(
+            path,
+            "safety.blocked_contact_force_n must be less than max_contact_force_n",
+        ));
+    }
     require_positive_finite(
         config.safety.max_penetration_m,
         path,
@@ -447,6 +476,16 @@ fn validate_control(
         config.safety.state_timeout_ms,
         path,
         "safety.state_timeout_ms",
+    )?;
+    require_nonnegative_finite(
+        config.safety.min_cube_height_m,
+        path,
+        "safety.min_cube_height_m",
+    )?;
+    require_positive_finite(
+        config.safety.max_skill_stall_ms,
+        path,
+        "safety.max_skill_stall_ms",
     )?;
     Ok(())
 }
@@ -475,6 +514,12 @@ fn validate_skills(
                 "skill names must not be empty",
             ));
         }
+        if SkillKind::from_manifest_name(name).is_none() {
+            return Err(validation_error(
+                path,
+                format!("unknown skill capability `{name}`"),
+            ));
+        }
         if let Some(entry_pose) = &skill.entry_pose
             && entry_pose.trim().is_empty()
         {
@@ -488,6 +533,42 @@ fn validate_skills(
             path,
             &format!("skills.{name}.timeout_s"),
         )?;
+        if skill.max_retries > 10 {
+            return Err(validation_error(
+                path,
+                format!("skills.{name}.max_retries must not exceed 10"),
+            ));
+        }
+    }
+    if config.defaults.max_retries > 10 {
+        return Err(validation_error(
+            path,
+            "defaults.max_retries must not exceed 10",
+        ));
+    }
+    for (name, skill) in &config.skills {
+        if let Some(entry_pose) = &skill.entry_pose
+            && !config.skills.contains_key(entry_pose)
+        {
+            return Err(validation_error(
+                path,
+                format!(
+                    "skills.{name}.entry_pose references unknown skill \
+                     `{entry_pose}`"
+                ),
+            ));
+        }
+    }
+    for kind in SkillKind::ALL {
+        if !config.skills.contains_key(kind.manifest_name()) {
+            return Err(validation_error(
+                path,
+                format!(
+                    "skills.{} is required for M4 capabilities",
+                    kind.manifest_name()
+                ),
+            ));
+        }
     }
     Ok(())
 }
@@ -686,5 +767,50 @@ mod tests {
         let message = error.to_string();
         assert!(matches!(error, ConfigError::Read { .. }));
         assert!(message.contains("simbot.toml"));
+    }
+
+    #[test]
+    fn non_finite_and_unsafe_control_values_are_rejected() {
+        let directory = tempdir().expect("tempdir");
+        for file in CONFIG_FILES {
+            let path = workspace_config_dir().join(file);
+            fs::copy(path, directory.path().join(file)).expect("copy config");
+        }
+        let control_path = directory.path().join("control.toml");
+        let contents =
+            fs::read_to_string(&control_path).expect("read control config");
+        fs::write(
+            &control_path,
+            contents.replace("max_ee_reach_m = 0.90", "max_ee_reach_m = 0.0"),
+        )
+        .expect("write control config");
+
+        let error = ConfigBundle::load_from_dir(directory.path())
+            .expect_err("zero reach must be rejected");
+        assert!(matches!(error, ConfigError::Validation { .. }));
+    }
+
+    #[test]
+    fn blocked_contact_threshold_must_stay_below_fault_limit() {
+        let directory = tempdir().expect("tempdir");
+        for file in CONFIG_FILES {
+            let path = workspace_config_dir().join(file);
+            fs::copy(path, directory.path().join(file)).expect("copy config");
+        }
+        let control_path = directory.path().join("control.toml");
+        let contents =
+            fs::read_to_string(&control_path).expect("read control config");
+        fs::write(
+            &control_path,
+            contents.replace(
+                "blocked_contact_force_n = 20.0",
+                "blocked_contact_force_n = 30.0",
+            ),
+        )
+        .expect("write control config");
+
+        let error = ConfigBundle::load_from_dir(directory.path())
+            .expect_err("threshold at fault limit must be rejected");
+        assert!(matches!(error, ConfigError::Validation { .. }));
     }
 }

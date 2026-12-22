@@ -25,6 +25,7 @@ glutin-winit = "0.5"
 glutin_egl_sys = "0.7"
 image = { version = "0.25.10", default-features = false, features = ["jpeg"] }
 libloading = "0.8"
+nalgebra = { version = "0.34", default-features = false, features = ["std"] }
 png = "0.18"
 raw-window-handle = "0.6"
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }

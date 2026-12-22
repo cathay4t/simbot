@@ -17,7 +17,8 @@ use clap::{Parser, Subcommand, ValueEnum};
                   stereo eye cameras. Commands cover simulation checks, \
                   offscreen stereo capture, and an optional debug viewer; \
                   M3 adds the DeepSeek observation and solve-plan protocol; \
-                  physical control and manipulation arrive in later milestones."
+                  M4 adds the 50 Hz control loop, safety, skills, command \
+                  compiler, and safe robot primitives."
 )]
 pub struct Cli {
     /// Directory containing simbot.toml, control.toml, skills.toml, and
@@ -87,8 +88,25 @@ pub enum Commands {
         scramble: ObserveScramble,
     },
 
-    /// Run the simulator and robot control loop (planned after M4/M5).
-    Run,
+    /// Run the M4 control loop and safe robot primitives.
+    Run {
+        /// Control-loop timing mode.
+        #[arg(
+            long,
+            value_enum,
+            default_value_t = ControlRunMode::Headless
+        )]
+        mode: ControlRunMode,
+        /// Maximum normal 50 Hz ticks (a safety hold may add one).
+        #[arg(long, default_value_t = 1200, value_name = "N")]
+        max_ticks: usize,
+        /// Hold the safe home pose instead of running the primitive sequence.
+        #[arg(long)]
+        idle_only: bool,
+        /// Run the same seeded script twice and require identical state hashes.
+        #[arg(long)]
+        verify_replay: bool,
+    },
 
     /// Run a DeepSeek-planned physical solve (M6).
     Solve {
@@ -115,6 +133,15 @@ pub enum ObserveScramble {
 pub enum ProbeTarget {
     /// Probe DeepSeek model listing and image-input support.
     Deepseek,
+}
+
+/// Timing mode for `simbot run`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum ControlRunMode {
+    /// Run physics/control as fast as possible without real-time sleeping.
+    Headless,
+    /// Pace control ticks to absolute 20 ms deadlines.
+    Paced,
 }
 
 impl ProbeTarget {
