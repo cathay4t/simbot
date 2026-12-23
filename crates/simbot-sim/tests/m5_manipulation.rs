@@ -235,3 +235,121 @@ fn runtime_hold_cube_braces_cube_with_both_hands() {
         );
     }
 }
+
+#[test]
+fn runtime_place_cube_restores_table_support_for_both_hands() {
+    let config = ConfigBundle::load_from_dir(&workspace_root().join("configs"))
+        .expect("configs");
+    for (trial, side) in ArmSide::ALL.into_iter().enumerate() {
+        let mut runtime =
+            ControlRuntime::load(robot_scene(), 30 + trial as u64, &config)
+                .expect("runtime");
+        let start = runtime.snapshot().cube.position_m;
+        let pick = SkillGoal {
+            id: 960 + trial as u64,
+            skill: SkillKind::PickCube,
+            params: SkillParams::PickCube {
+                side,
+                lift_height_m: 0.08,
+            },
+            ttl_ms: 12_000,
+        };
+        let pick_report = runtime
+            .run_goals(
+                vec![pick],
+                ControlRunOptions::until_idle(TickMode::Headless, 600),
+            )
+            .expect("pick run");
+        assert!(pick_report.passed, "{side:?}: {pick_report:#?}");
+
+        let place = SkillGoal {
+            id: 980 + trial as u64,
+            skill: SkillKind::PlaceCube,
+            params: SkillParams::PlaceCube {
+                side,
+                target_position_m: start,
+            },
+            ttl_ms: 12_000,
+        };
+        let report = runtime
+            .run_goals(
+                vec![place],
+                ControlRunOptions::until_idle(TickMode::Headless, 600),
+            )
+            .expect("place run");
+        let final_snapshot = runtime.snapshot();
+
+        assert!(report.passed, "{side:?}: {report:#?}");
+        assert_eq!(report.completed_goals, 1);
+        assert_eq!(report.failed_goals, 0);
+        assert_eq!(report.rejected_goals, 0);
+        assert!(report.safety_faults.is_empty());
+        assert!(report.runtime_audit_passed);
+        assert!(report.all_finite);
+        assert_eq!(report.cube_actuators, 0);
+        assert_eq!(report.environment_actuators, 0);
+        assert_eq!(report.qpos_writes, 0);
+        assert_eq!(report.qvel_writes, 0);
+        assert_eq!(report.control_writes, report.ticks as u64);
+        assert!((280..=400).contains(&report.ticks));
+        assert!(
+            report.max_contact_force_n
+                <= config.control.safety.blocked_contact_force_n,
+            "{side:?} max force {}",
+            report.max_contact_force_n
+        );
+        assert!(
+            report.max_penetration_m <= config.control.safety.max_penetration_m
+        );
+
+        for axis in 0..3 {
+            assert!(
+                (final_snapshot.cube.position_m[axis] - start[axis]).abs()
+                    < 0.012,
+                "{side:?} axis {axis}: start {start:?}, final {:?}",
+                final_snapshot.cube.position_m
+            );
+        }
+        assert!(final_snapshot.cube_speed_m_s() <= 0.05);
+        assert!(final_snapshot.cube_angular_speed_rad_s() <= 0.20);
+        assert!(
+            final_snapshot.contacts.iter().any(|contact| {
+                let cube = |body: &Option<String>| {
+                    body.as_deref().is_some_and(is_cube_body)
+                };
+                let support = |body: &Option<String>| {
+                    body.as_deref().is_some_and(|name| {
+                        matches!(name, "table" | "table_mat" | "floor")
+                    })
+                };
+                (cube(&contact.body1) && support(&contact.body2))
+                    || (cube(&contact.body2) && support(&contact.body1))
+            }),
+            "{side:?} cube is not table-supported after placement"
+        );
+        let hand_cube_contacts = final_snapshot
+            .contacts
+            .iter()
+            .filter(|contact| {
+                let hand = |body: &Option<String>| {
+                    body.as_deref().is_some_and(|name| {
+                        name.starts_with("left_") || name.starts_with("right_")
+                    })
+                };
+                let cube = |body: &Option<String>| {
+                    body.as_deref().is_some_and(is_cube_body)
+                };
+                (hand(&contact.body1) && cube(&contact.body2))
+                    || (hand(&contact.body2) && cube(&contact.body1))
+            })
+            .count();
+        assert_eq!(hand_cube_contacts, 0, "{side:?} hand still holds cube");
+        println!(
+            "{side:?} place: ticks={} max_force={:.3} N max_penetration={:.3} mm final={:?}",
+            report.ticks,
+            report.max_contact_force_n,
+            report.max_penetration_m * 1000.0,
+            final_snapshot.cube.position_m
+        );
+    }
+}

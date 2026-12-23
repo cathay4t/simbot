@@ -442,6 +442,8 @@ pub enum SkillParams {
     },
     /// Place the cube on passive support.
     PlaceCube {
+        /// Hand holding the cube.
+        side: ArmSide,
         /// Target cube-center position in world coordinates.
         target_position_m: [f64; 3],
     },

@@ -24,7 +24,7 @@ are goals, not promises; results must always be reported honestly.
 | [M2](M2.md) | Humanoid upper body: two arms, two hands, two eyes | M1 | Stable robot; two hands; exactly two eye cameras; capture 3+ views | Done (verified 2026-12-22) |
 | [M3](M3.md) | DeepSeek observation and solve-plan protocol | M2, M1 probe | 3+ images -> validated observation and legal plan; no local CV/solver | Done (verified 2026-12-22) |
 | [M4](M4.md) | Control, safety, and skill framework | M2 | 50 Hz loop, safety, skill manager, command compiler verified | Done (verified 2026-12-22) |
-| [M5](M5.md) | Two-handed physical face turns and reorientation | M4 | All 6 faces turn physically; short fixed sequences; zero cheats | In progress (pad-grasp `pick_cube` verified 2026-12-23; face turns pending) |
+| [M5](M5.md) | Two-handed physical face turns and reorientation | M4 | All 6 faces turn physically; short fixed sequences; zero cheats | In progress (pad-grasp `pick_cube`, bimanual brace, and one-hand `place_cube` verified 2026-12-23; face turns pending) |
 | [M6](M6.md) | DeepSeek-driven end-to-end physical solve | M3, M5 | At least one complete physical solve; every move from DeepSeek | In progress (task layer and replay scaffold; physical solve blocked by M5) |
 | [M7](M7.md) | Reliability, evaluation, and recovery | M6 | Batch evaluation, recovery, replay, honest reporting | Planned |
 | [M8](M8.md) | Stretch: learned skills and speed (optional) | M7 | Optional learned skills/speedups with no regressions | Planned |

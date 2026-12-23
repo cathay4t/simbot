@@ -1085,7 +1085,7 @@ The full milestone files live under `docs/milestones/`. The index is
 | M2 | Humanoid upper body: two arms, two hands, two eyes | Stable robot; two hands; exactly two eye cameras; capture 3+ views |
 | M3 | DeepSeek observation and solve-plan protocol | 3+ images -> validated observation + legal move plan; no local CV/solver; capability gate resolved (verified 2026-12-22) |
 | M4 | Control, safety, and skill framework | 50 Hz loop, safety, skill manager, command compiler verified |
-| M5 | Two-handed physical face turns and reorientation | All 6 faces turn physically; short fixed sequences; zero cheats (in progress: production `pick_cube` verified, face turns pending) |
+| M5 | Two-handed physical face turns and reorientation | All 6 faces turn physically; short fixed sequences; zero cheats (in progress: production `pick_cube`, brace hold, and `place_cube` verified; face turns pending) |
 | M6 | DeepSeek-driven end-to-end physical solve | At least one full physical solve; every move from DeepSeek |
 | M7 | Reliability, evaluation, and recovery | Batch evaluation with recovery, replay, honest metrics |
 | M8 | Stretch: learned skills and speed | Optional learned skills/ONNX or speedups with no regressions |

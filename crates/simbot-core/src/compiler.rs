@@ -716,9 +716,9 @@ fn preferred_orientation_for_face(face: Face) -> CubeOrientation {
 
 fn signed_total_angle(cube_move: CubeMove) -> i16 {
     match cube_move.turns {
-        1 => 90,
+        1 => -90,
         2 => 180,
-        3 => -90,
+        3 => 90,
         _ => 0,
     }
 }
@@ -732,10 +732,13 @@ fn rotation_segments(
         face: cube_move.face,
         angle_deg,
     };
+    // Canonical Singmaster clockwise is a negative rotation about the
+    // outward face normal.  The cube center hinges use those outward normals
+    // as their positive axes, so `turns = 1` maps to -90 degrees.
     Ok(match cube_move.turns {
-        1 => vec![segment(90)],
-        2 => vec![segment(90), segment(90)],
-        3 => vec![segment(-90)],
+        1 => vec![segment(-90)],
+        2 => vec![segment(-90), segment(-90)],
+        3 => vec![segment(90)],
         turns => return Err(CompilerError::InvalidTurnCount(turns)),
     })
 }
@@ -878,7 +881,7 @@ mod tests {
             compiled
                 .segments
                 .iter()
-                .all(|segment| segment.angle_deg == 90)
+                .all(|segment| segment.angle_deg == -90)
         );
         let kinds: Vec<_> =
             compiled.goals.iter().map(|goal| goal.skill).collect();
@@ -931,8 +934,8 @@ mod tests {
                 &context(solved()),
             )
             .expect("R'");
-        assert_eq!(clockwise.segments[0].angle_deg, 90);
-        assert_eq!(counter.segments[0].angle_deg, -90);
+        assert_eq!(clockwise.segments[0].angle_deg, -90);
+        assert_eq!(counter.segments[0].angle_deg, 90);
     }
 
     #[test]

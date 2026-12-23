@@ -69,7 +69,7 @@ max_retries = 1
 
 [skills.place_cube]
 entry_pose = "hold_cube"
-timeout_s = 6.0
+timeout_s = 8.0
 max_retries = 1
 
 [skills.stabilize]

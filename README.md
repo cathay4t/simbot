@@ -12,10 +12,10 @@ layer and offline replay started 2026-12-23), with **M5** still in progress
 and gating physical execution. The deterministic `SolveCubeTask`, solve
 budgets, trace schema, and `simbot solve --replay` exist; live `simbot solve`
 reports the M5 bimanual-presentation and layer-turn gate without calling
-DeepSeek or moving the robot. The production pad-grasp `pick_cube` and
-bimanual `hold_cube` skills are complete, but physical layer turns, slip
-recovery, held-cube six-view presentation, and the 18-move matrix remain
-open. See [docs/milestones/M5.md](docs/milestones/M5.md),
+DeepSeek or moving the robot. The production pad-grasp `pick_cube`, bimanual
+`hold_cube`, and one-hand `place_cube` skills are complete, but physical layer
+turns, slip recovery, held-cube six-view presentation, and the 18-move matrix
+remain open. See [docs/milestones/M5.md](docs/milestones/M5.md),
 [docs/milestones/M6.md](docs/milestones/M6.md), and
 [docs/design.md](docs/design.md).
 
@@ -41,6 +41,11 @@ open. See [docs/milestones/M5.md](docs/milestones/M5.md),
   faults, and zero qpos/qvel or cube/environment-actuator writes. The cube
   remains table-supported; the brace contacts the upper side band, so a
   lower-layer anchor for face turns is still open.
+- Production `SkillKind::PlaceCube` now returns a one-hand-held cube to a
+  measured table pose from a 60 mm release clearance: both hands pass through
+  the full control runtime in 295 ticks (5.90 simulated seconds), with
+  `7.51/7.64 N` peak contact force, `0.155 mm` maximum penetration, final
+  position within 5 mm, and zero safety faults or no-cheat writes.
 - This is not yet an accepted M5 solve: attempts to turn the top layer with a
   single hand still yaw the whole cube, and a two-hand stabilizer/turner pose
   has not yet produced an oracle-verified face permutation. No success-rate

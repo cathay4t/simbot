@@ -50,6 +50,22 @@ const HOLD_PALM_Z_OFFSET_M: f64 = 0.006;
 const HOLD_APPROACH_HEIGHT_M: f64 = 0.20;
 const HOLD_MAX_CUBE_SPEED_M_S: f64 = 0.05;
 const HOLD_MAX_CUBE_ANGULAR_SPEED_RAD_S: f64 = 0.20;
+const PLACE_LIFT_MS: u64 = 800;
+const PLACE_TRANSLATE_MS: u64 = 1_200;
+const PLACE_DESCEND_MS: u64 = 1_600;
+const PLACE_OPEN_MS: u64 = 600;
+const PLACE_RETRACT_MS: u64 = 1_000;
+const PLACE_SETTLE_MS: u64 = 500;
+const PLACE_GRASP_X_OFFSET_M: f64 = 0.0106;
+const PLACE_GRASP_Y_OFFSET_M: f64 = 0.005;
+const PLACE_CLEAR_HEIGHT_M: f64 = 0.10;
+const PLACE_RETRACT_HEIGHT_M: f64 = 0.12;
+/// Release clearance above the target support height (m).
+const PLACE_RELEASE_HEIGHT_M: f64 = 0.06;
+const PLACE_OPEN_START_MS: u64 =
+    PLACE_LIFT_MS + PLACE_TRANSLATE_MS + PLACE_DESCEND_MS;
+const PLACE_COMPLETE_MS: u64 =
+    PLACE_OPEN_START_MS + PLACE_OPEN_MS + PLACE_RETRACT_MS + PLACE_SETTLE_MS;
 
 /// Runtime options for [`SkillManager`].
 #[derive(Debug, Clone, PartialEq)]
@@ -713,6 +729,22 @@ impl SkillManager {
                 ));
             }
         }
+        if let SkillParams::PlaceCube { side, .. } = &goal.params {
+            if !opposed_pad_contacts(snapshot, *side) {
+                return Err(SkillError::Precondition(
+                    "place_cube requires the requesting hand to hold the cube"
+                        .to_owned(),
+                ));
+            }
+            if snapshot.cube_speed_m_s() > HOLD_MAX_CUBE_SPEED_M_S
+                || snapshot.cube_angular_speed_rad_s()
+                    > HOLD_MAX_CUBE_ANGULAR_SPEED_RAD_S
+            {
+                return Err(SkillError::Precondition(
+                    "cube is moving too fast to place".to_owned(),
+                ));
+            }
+        }
         if let SkillParams::TouchCube { target, .. } = &goal.params {
             let distance =
                 distance3(target.position_m, snapshot.cube.position_m);
@@ -891,7 +923,9 @@ impl SkillManager {
                 == SkillKind::PickCube
                 && measurement.error <= 0.05)
                 || (active_mut.goal.skill == SkillKind::HoldCube
-                    && elapsed_ms < HOLD_COMPLETE_MS);
+                    && elapsed_ms < HOLD_COMPLETE_MS)
+                || (active_mut.goal.skill == SkillKind::PlaceCube
+                    && elapsed_ms < PLACE_COMPLETE_MS);
             (stalled >= self.options.max_stall_ms
                 && !measurement.complete
                 && !stall_suppressed)
@@ -1453,7 +1487,9 @@ fn validate_params(
         ) => validate_orientation(*target_orientation)?,
         (
             SkillKind::PlaceCube,
-            SkillParams::PlaceCube { target_position_m },
+            SkillParams::PlaceCube {
+                target_position_m, ..
+            },
         ) => {
             if !target_position_m.iter().all(|v| v.is_finite()) {
                 return Err(SkillError::InvalidParameter {
@@ -1755,14 +1791,17 @@ fn measure_completion(
             let stable = snapshot.cube_speed_m_s() <= 0.20;
             (left && right && stable, snapshot.cube_speed_m_s())
         }
-        SkillParams::PlaceCube { target_position_m } => {
+        SkillParams::PlaceCube {
+            target_position_m, ..
+        } => {
             let position =
                 distance3(snapshot.cube.position_m, *target_position_m);
             let clear = contact_count == 0;
             let stable = snapshot.cube_speed_m_s() <= 0.20;
             evidence.position_error_m = Some(position);
             (
-                position <= options.position_tolerance_m
+                elapsed_ms >= PLACE_COMPLETE_MS
+                    && position <= options.position_tolerance_m
                     && cube_supported
                     && clear
                     && stable,
@@ -1993,6 +2032,94 @@ fn hold_cube_trajectory(
     }
 }
 
+#[derive(Debug, Clone, Copy)]
+struct PlaceCubeTrajectory {
+    target_ee: [Option<EndEffectorPose>; 2],
+    target_hand: [HandSynergy; 2],
+}
+
+fn place_cube_trajectory(
+    active: &ActiveSkill,
+    elapsed_ms: u64,
+) -> PlaceCubeTrajectory {
+    let SkillParams::PlaceCube {
+        side,
+        target_position_m,
+    } = &active.goal.params
+    else {
+        return PlaceCubeTrajectory {
+            target_ee: [None, None],
+            target_hand: [HandSynergy::Open; 2],
+        };
+    };
+    let opening_sign = -side.x_sign();
+    let start = active.start_cube_position_m;
+    let target = *target_position_m;
+    let hold = EndEffectorPose {
+        position_m: [
+            start[0] + opening_sign * PLACE_GRASP_X_OFFSET_M,
+            start[1] + PLACE_GRASP_Y_OFFSET_M,
+            start[2],
+        ],
+        palm_normal: [0.0, 0.0, -1.0],
+        finger_direction: [0.0, -1.0, 0.0],
+    };
+    // Rotate the hand about the palm normal before descending.  The pickup
+    // orientation sits on the wrist-pitch stop when the cube is lowered;
+    // this small tilt keeps the place trajectory inside the joint range.
+    let safe_hold = EndEffectorPose {
+        finger_direction: [-side.x_sign() * 0.35, -1.0, 0.0],
+        ..hold
+    };
+    let mut high = safe_hold;
+    high.position_m[2] += PLACE_CLEAR_HEIGHT_M;
+    let mut over_target = high;
+    over_target.position_m[0] =
+        target[0] + opening_sign * PLACE_GRASP_X_OFFSET_M;
+    over_target.position_m[1] = target[1] + PLACE_GRASP_Y_OFFSET_M;
+    let low = EndEffectorPose {
+        position_m: [
+            over_target.position_m[0],
+            over_target.position_m[1],
+            target[2] + PLACE_RELEASE_HEIGHT_M,
+        ],
+        ..over_target
+    };
+    let mut retracted = low;
+    retracted.position_m[2] += PLACE_RETRACT_HEIGHT_M;
+    let translate_end = PLACE_LIFT_MS + PLACE_TRANSLATE_MS;
+    let descend_end = translate_end + PLACE_DESCEND_MS;
+    let (pose, hand) = if elapsed_ms < PLACE_LIFT_MS {
+        let t = elapsed_ms as f64 / PLACE_LIFT_MS as f64;
+        (interpolate_ee_pose(hold, high, t), HandSynergy::Pinch)
+    } else if elapsed_ms < translate_end {
+        let t = (elapsed_ms - PLACE_LIFT_MS) as f64 / PLACE_TRANSLATE_MS as f64;
+        (
+            interpolate_ee_pose(high, over_target, t),
+            HandSynergy::Pinch,
+        )
+    } else if elapsed_ms < descend_end {
+        let t = (elapsed_ms - translate_end) as f64 / PLACE_DESCEND_MS as f64;
+        (interpolate_ee_pose(over_target, low, t), HandSynergy::Pinch)
+    } else if elapsed_ms < PLACE_OPEN_START_MS + PLACE_OPEN_MS {
+        (low, HandSynergy::PinchOpen)
+    } else if elapsed_ms < PLACE_COMPLETE_MS - PLACE_SETTLE_MS {
+        let t = (elapsed_ms - (PLACE_OPEN_START_MS + PLACE_OPEN_MS)) as f64
+            / PLACE_RETRACT_MS as f64;
+        (interpolate_ee_pose(low, retracted, t), HandSynergy::Open)
+    } else {
+        (retracted, HandSynergy::Open)
+    };
+    let mut target_ee = [None, None];
+    target_ee[side.index()] = Some(pose);
+    let mut target_hand = [HandSynergy::Open; 2];
+    target_hand[side.index()] = hand;
+    PlaceCubeTrajectory {
+        target_ee,
+        target_hand,
+    }
+}
+
 fn policy_targets_for(
     active: &ActiveSkill,
     elapsed_ms: u64,
@@ -2004,6 +2131,10 @@ fn policy_targets_for(
         }
         SkillKind::HoldCube => {
             let trajectory = hold_cube_trajectory(active, elapsed_ms);
+            (trajectory.target_ee, trajectory.target_hand)
+        }
+        SkillKind::PlaceCube => {
+            let trajectory = place_cube_trajectory(active, elapsed_ms);
             (trajectory.target_ee, trajectory.target_hand)
         }
         _ => policy_targets(&active.goal.params),
@@ -2880,6 +3011,12 @@ mod tests {
     #[test]
     fn completion_predicates_cover_home_hands_and_place_cube() {
         let mut manager = skill_manager_with_completion();
+        manager
+            .skills
+            .skills
+            .get_mut("place_cube")
+            .expect("place_cube")
+            .timeout_s = 10.0;
         let position = [0.2, -0.1, 0.2];
         let state = snapshot_at(position, position);
         manager
@@ -2927,23 +3064,41 @@ mod tests {
                 .any(|event| event.status == SkillStatus::Done)
         );
 
+        let mut held = state.clone();
+        for (body, geom) in [
+            ("left_thumb_ip", "left_thumb_pad"),
+            ("left_pinky_distal", "left_pinky_pad"),
+        ] {
+            held.contacts.push(ContactSummary {
+                body1: Some(body.to_owned()),
+                body2: Some("pX".to_owned()),
+                geom1: Some(geom.to_owned()),
+                geom2: Some("pX_col".to_owned()),
+                dist_m: 0.0,
+                pos_m: [0.0; 3],
+                normal: [-1.0, 0.0, 0.0],
+                normal_force_n: 1.0,
+                total_force_n: 1.0,
+            });
+        }
         manager
             .submit(
                 SkillGoal {
                     id: 42,
                     skill: SkillKind::PlaceCube,
                     params: SkillParams::PlaceCube {
+                        side: ArmSide::Left,
                         target_position_m: [0.0, -0.12, 0.0285],
                     },
-                    ttl_ms: 500,
+                    ttl_ms: 10_000,
                 },
                 80,
-                &state,
+                &held,
             )
             .expect("place");
         assert!(
             manager
-                .step(100, &state)
+                .step(80 + PLACE_COMPLETE_MS + 40, &state)
                 .events
                 .iter()
                 .any(|event| event.status == SkillStatus::Done)
@@ -3135,6 +3290,72 @@ mod tests {
                 .abs()
                 < 1e-12
         );
+    }
+
+    #[test]
+    fn place_cube_waypoints_tilt_lower_and_release_in_two_stages() {
+        let mut snapshot = snapshot_at([0.2, -0.12, 0.22], [0.2, -0.12, 0.22]);
+        snapshot.cube.position_m = [0.0, -0.12, 0.105];
+        let spec = skills_config()
+            .skills
+            .get("place_cube")
+            .cloned()
+            .expect("place_cube spec");
+        let target = [0.0, -0.12, 0.0285];
+        let goal = SkillGoal {
+            id: 502,
+            skill: SkillKind::PlaceCube,
+            params: SkillParams::PlaceCube {
+                side: ArmSide::Right,
+                target_position_m: target,
+            },
+            ttl_ms: 12_000,
+        };
+        let active = ActiveSkill::new(goal, spec, 0, 0, &snapshot);
+
+        let start = place_cube_trajectory(&active, 0);
+        assert_eq!(start.target_hand[1], HandSynergy::Pinch);
+        let start_pose = start.target_ee[1].expect("right start");
+        assert!((start_pose.position_m[0] - (-0.0106)).abs() < 1e-12);
+        assert!((start_pose.position_m[1] - (-0.115)).abs() < 1e-12);
+        assert!((start_pose.position_m[2] - 0.105).abs() < 1e-12);
+
+        let high = place_cube_trajectory(&active, PLACE_LIFT_MS);
+        let high_pose = high.target_ee[1].expect("right high");
+        assert_eq!(high.target_hand[1], HandSynergy::Pinch);
+        assert!((high_pose.position_m[2] - 0.205).abs() < 1e-12);
+        assert!(high_pose.finger_direction[0] < -0.3);
+
+        let translated =
+            place_cube_trajectory(&active, PLACE_LIFT_MS + PLACE_TRANSLATE_MS);
+        let translated_pose =
+            translated.target_ee[1].expect("right translated");
+        assert!((translated_pose.position_m[0] - (-0.0106)).abs() < 1e-12);
+        assert!((translated_pose.position_m[1] - (-0.115)).abs() < 1e-12);
+
+        let release = place_cube_trajectory(&active, PLACE_OPEN_START_MS);
+        assert_eq!(release.target_hand[1], HandSynergy::PinchOpen);
+        let release_pose = release.target_ee[1].expect("right release");
+        assert!(
+            (release_pose.position_m[2] - (target[2] + PLACE_RELEASE_HEIGHT_M))
+                .abs()
+                < 1e-12
+        );
+
+        let retracted =
+            place_cube_trajectory(&active, PLACE_COMPLETE_MS - PLACE_SETTLE_MS);
+        assert_eq!(retracted.target_hand[1], HandSynergy::Open);
+        let retracted_pose = retracted.target_ee[1].expect("right retracted");
+        assert!(
+            (retracted_pose.position_m[2]
+                - (target[2]
+                    + PLACE_RELEASE_HEIGHT_M
+                    + PLACE_RETRACT_HEIGHT_M))
+                .abs()
+                < 1e-12
+        );
+        let settled = place_cube_trajectory(&active, PLACE_COMPLETE_MS);
+        assert_eq!(settled.target_hand[1], HandSynergy::Open);
     }
 
     #[test]
