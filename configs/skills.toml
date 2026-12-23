@@ -59,7 +59,7 @@ max_retries = 1
 
 [skills.hold_cube]
 entry_pose = "open"
-timeout_s = 5.0
+timeout_s = 8.0
 max_retries = 1
 
 [skills.reorient_cube]

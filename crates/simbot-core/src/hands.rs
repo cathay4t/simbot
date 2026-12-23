@@ -67,6 +67,32 @@ pub fn synergy_targets(_side: ArmSide, synergy: HandSynergy) -> HandTargets {
             thumb_mcp_rad: 1.20,
             thumb_ip_rad: 1.25,
         },
+        HandSynergy::Brace => HandTargets {
+            index: FingerTarget {
+                mcp_rad: 1.28,
+                pip_rad: 0.50,
+                dip_rad: 0.55,
+            },
+            middle: FingerTarget {
+                mcp_rad: 1.28,
+                pip_rad: 0.50,
+                dip_rad: 0.55,
+            },
+            ring: FingerTarget {
+                mcp_rad: 1.28,
+                pip_rad: 0.50,
+                dip_rad: 0.55,
+            },
+            pinky: FingerTarget {
+                mcp_rad: 1.28,
+                pip_rad: 0.50,
+                dip_rad: 0.55,
+            },
+            thumb_opposition_rad: -0.10,
+            thumb_flexion_rad: 0.25,
+            thumb_mcp_rad: 1.20,
+            thumb_ip_rad: 1.25,
+        },
         HandSynergy::PinchOpen => HandTargets {
             index: OPEN,
             middle: OPEN,
@@ -211,6 +237,7 @@ mod tests {
             for synergy in [
                 HandSynergy::Open,
                 HandSynergy::Pinch,
+                HandSynergy::Brace,
                 HandSynergy::PinchOpen,
                 HandSynergy::Power,
                 HandSynergy::Comb,

@@ -136,3 +136,102 @@ fn runtime_pick_cube_uses_pad_contact_and_lifts_for_both_hands() {
         assert!(pad_names.iter().any(|name| name.contains("pinky_pad")));
     }
 }
+
+#[test]
+fn runtime_hold_cube_braces_cube_with_both_hands() {
+    let config = ConfigBundle::load_from_dir(&workspace_root().join("configs"))
+        .expect("configs");
+    for (trial, roles) in [
+        (ArmSide::Left, ArmSide::Right),
+        (ArmSide::Right, ArmSide::Left),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let mut runtime =
+            ControlRuntime::load(robot_scene(), 20 + trial as u64, &config)
+                .expect("runtime");
+        let start = runtime.snapshot().cube.position_m;
+        let goal = SkillGoal {
+            id: 950 + trial as u64,
+            skill: SkillKind::HoldCube,
+            params: SkillParams::HoldCube {
+                stabilizer: roles.0,
+                turner: roles.1,
+            },
+            ttl_ms: 9_000,
+        };
+        let report = runtime
+            .run_goals(
+                vec![goal],
+                ControlRunOptions::until_idle(TickMode::Headless, 400),
+            )
+            .expect("hold run");
+        let final_snapshot = runtime.snapshot();
+        assert!(report.passed, "{roles:?}: {report:#?}");
+        assert_eq!(report.completed_goals, 1);
+        assert_eq!(report.failed_goals, 0);
+        assert_eq!(report.rejected_goals, 0);
+        assert!(report.safety_faults.is_empty());
+        assert!(report.runtime_audit_passed);
+        assert!(report.all_finite);
+        assert_eq!(report.cube_actuators, 0);
+        assert_eq!(report.environment_actuators, 0);
+        assert_eq!(report.qpos_writes, 0);
+        assert_eq!(report.qvel_writes, 0);
+        assert_eq!(report.control_writes, report.ticks as u64);
+        assert!((190..=280).contains(&report.ticks));
+        assert!(
+            report.max_contact_force_n
+                <= config.control.safety.blocked_contact_force_n
+        );
+        assert!(
+            report.max_penetration_m <= config.control.safety.max_penetration_m
+        );
+        assert!(
+            (final_snapshot.cube.position_m[0] - start[0]).abs() < 0.01,
+            "{roles:?} final cube: {:?}",
+            final_snapshot.cube.position_m
+        );
+        assert!((final_snapshot.cube.position_m[1] - start[1]).abs() < 0.01);
+        assert!((final_snapshot.cube.position_m[2] - start[2]).abs() < 0.01);
+        assert!(final_snapshot.cube_speed_m_s() <= 0.05);
+        assert!(final_snapshot.cube_angular_speed_rad_s() <= 0.20);
+
+        let side_contacts = |side: ArmSide| {
+            let prefix = side.as_str();
+            final_snapshot
+                .contacts
+                .iter()
+                .filter(|contact| {
+                    let hand = |body: &Option<String>| {
+                        body.as_deref()
+                            .is_some_and(|name| name.starts_with(prefix))
+                    };
+                    let cube = |body: &Option<String>| {
+                        body.as_deref().is_some_and(is_cube_body)
+                    };
+                    (hand(&contact.body1) && cube(&contact.body2))
+                        || (hand(&contact.body2) && cube(&contact.body1))
+                })
+                .count()
+        };
+        assert!(side_contacts(ArmSide::Left) >= 2);
+        assert!(side_contacts(ArmSide::Right) >= 2);
+        assert!(
+            final_snapshot.contacts.iter().all(|contact| {
+                let left = |body: &Option<String>| {
+                    body.as_deref()
+                        .is_some_and(|name| name.starts_with("left_"))
+                };
+                let right = |body: &Option<String>| {
+                    body.as_deref()
+                        .is_some_and(|name| name.starts_with("right_"))
+                };
+                !((left(&contact.body1) && right(&contact.body2))
+                    || (right(&contact.body1) && left(&contact.body2)))
+            }),
+            "{roles:?} robot self-contact remained after hold"
+        );
+    }
+}

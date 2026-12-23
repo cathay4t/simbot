@@ -39,6 +39,17 @@ const PICK_COMPLETE_MS: u64 = PICK_GRASP_COMPLETE_MS + PICK_SETTLE_MS;
 const PICK_MAX_START_SPEED_M_S: f64 = 0.05;
 const PICK_MAX_START_ANGULAR_SPEED_RAD_S: f64 = 0.20;
 const PICK_AXIS_ALIGNMENT_TOLERANCE: f64 = 0.02;
+const HOLD_APPROACH_MS: u64 = 2_200;
+const HOLD_DESCEND_MS: u64 = 1_300;
+const HOLD_SETTLE_MS: u64 = 600;
+const HOLD_CONTACT_MS: u64 = HOLD_APPROACH_MS + HOLD_DESCEND_MS;
+const HOLD_COMPLETE_MS: u64 = HOLD_CONTACT_MS + HOLD_SETTLE_MS;
+const HOLD_PALM_X_OFFSET_M: f64 = 0.114;
+const HOLD_PALM_Y_OFFSET_M: f64 = 0.0105;
+const HOLD_PALM_Z_OFFSET_M: f64 = 0.006;
+const HOLD_APPROACH_HEIGHT_M: f64 = 0.20;
+const HOLD_MAX_CUBE_SPEED_M_S: f64 = 0.05;
+const HOLD_MAX_CUBE_ANGULAR_SPEED_RAD_S: f64 = 0.20;
 
 /// Runtime options for [`SkillManager`].
 #[derive(Debug, Clone, PartialEq)]
@@ -687,12 +698,20 @@ impl SkillManager {
                 ));
             }
         }
-        if matches!(goal.skill, SkillKind::HoldCube)
-            && snapshot.cube_speed_m_s() > self.options.max_cube_speed_m_s
-        {
-            return Err(SkillError::Precondition(
-                "cube is moving too fast to initiate hold".to_owned(),
-            ));
+        if matches!(goal.skill, SkillKind::HoldCube) {
+            if snapshot.cube_speed_m_s() > self.options.max_cube_speed_m_s {
+                return Err(SkillError::Precondition(
+                    "cube is moving too fast to initiate hold".to_owned(),
+                ));
+            }
+            let near_support_height = snapshot.cube.position_m[2]
+                <= self.options.min_cube_height_m + 0.03;
+            if !cube_supported_by_table(snapshot) && !near_support_height {
+                return Err(SkillError::Precondition(
+                    "hold_cube currently requires passive table support"
+                        .to_owned(),
+                ));
+            }
         }
         if let SkillParams::TouchCube { target, .. } = &goal.params {
             let distance =
@@ -838,10 +857,16 @@ impl SkillManager {
             );
             return self.post_failure_step(seq, events);
         }
-        if let Some(active_mut) = self.active.as_mut()
-            && matches!(active_mut.goal.skill, SkillKind::PickCube)
-        {
-            active_mut.phase = pick_cube_phase(elapsed_ms);
+        if let Some(active_mut) = self.active.as_mut() {
+            match active_mut.goal.skill {
+                SkillKind::PickCube => {
+                    active_mut.phase = pick_cube_phase(elapsed_ms);
+                }
+                SkillKind::HoldCube => {
+                    active_mut.phase = hold_cube_phase(elapsed_ms);
+                }
+                _ => {}
+            }
         }
 
         let active = self.active.as_ref().expect("active exists");
@@ -862,8 +887,11 @@ impl SkillManager {
             let stalled = elapsed_ms
                 .saturating_sub(active_mut.last_progress_elapsed_ms)
                 as f64;
-            let stall_suppressed = active_mut.goal.skill == SkillKind::PickCube
-                && measurement.error <= 0.05;
+            let stall_suppressed = (active_mut.goal.skill
+                == SkillKind::PickCube
+                && measurement.error <= 0.05)
+                || (active_mut.goal.skill == SkillKind::HoldCube
+                    && elapsed_ms < HOLD_COMPLETE_MS);
             (stalled >= self.options.max_stall_ms
                 && !measurement.complete
                 && !stall_suppressed)
@@ -1299,10 +1327,11 @@ fn initial_phase(skill: &SkillKind) -> SkillPhase {
         | SkillKind::MoveEe
         | SkillKind::TouchCube
         | SkillKind::PickCube
+        | SkillKind::HoldCube
         | SkillKind::ApproachLayer => SkillPhase::Approach,
         SkillKind::HandOpen => SkillPhase::Execute,
         SkillKind::HandClose | SkillKind::GraspLayer => SkillPhase::Grasp,
-        SkillKind::HoldCube | SkillKind::Stabilize => SkillPhase::Hold,
+        SkillKind::Stabilize => SkillPhase::Hold,
         SkillKind::RotateLayer | SkillKind::ReorientCube => SkillPhase::Execute,
         SkillKind::ReleaseLayer | SkillKind::PlaceCube => SkillPhase::Release,
         SkillKind::VerifyLayer => SkillPhase::Verify,
@@ -1632,13 +1661,18 @@ fn measure_completion(
         SkillParams::HoldCube { .. } => {
             let left = side_cube_contact_count(snapshot, ArmSide::Left) > 0;
             let right = side_cube_contact_count(snapshot, ArmSide::Right) > 0;
-            let stable = snapshot.cube_speed_m_s() <= 0.20;
+            let stable = snapshot.cube_speed_m_s() <= HOLD_MAX_CUBE_SPEED_M_S
+                && snapshot.cube_angular_speed_rad_s()
+                    <= HOLD_MAX_CUBE_ANGULAR_SPEED_RAD_S;
             let error = if left && right {
                 snapshot.cube_speed_m_s()
             } else {
                 1.0
             };
-            (left && right && stable, error)
+            (
+                elapsed_ms >= HOLD_COMPLETE_MS && left && right && stable,
+                error,
+            )
         }
         SkillParams::Stabilize { side, .. } => {
             let contact = side_cube_contact_count(snapshot, *side) > 0;
@@ -1903,15 +1937,77 @@ fn pick_cube_trajectory(
     }
 }
 
+#[derive(Debug, Clone, Copy)]
+struct HoldCubeTrajectory {
+    target_ee: [Option<EndEffectorPose>; 2],
+    target_hand: [HandSynergy; 2],
+}
+
+fn hold_cube_phase(elapsed_ms: u64) -> SkillPhase {
+    if elapsed_ms < HOLD_CONTACT_MS {
+        SkillPhase::Approach
+    } else {
+        SkillPhase::Hold
+    }
+}
+
+fn hold_cube_trajectory(
+    active: &ActiveSkill,
+    elapsed_ms: u64,
+) -> HoldCubeTrajectory {
+    let start_cube = active.start_cube_position_m;
+    let target_ee = std::array::from_fn(|index| {
+        let side = ArmSide::ALL[index];
+        let sign = side.x_sign();
+        let low = EndEffectorPose {
+            position_m: [
+                start_cube[0] + sign * HOLD_PALM_X_OFFSET_M,
+                start_cube[1] + sign * HOLD_PALM_Y_OFFSET_M,
+                start_cube[2] + HOLD_PALM_Z_OFFSET_M,
+            ],
+            palm_normal: [-sign, 0.0, 0.0],
+            finger_direction: [0.0, 0.0, -1.0],
+        };
+        let high = EndEffectorPose {
+            position_m: [
+                low.position_m[0],
+                low.position_m[1],
+                start_cube[2] + HOLD_APPROACH_HEIGHT_M,
+            ],
+            ..low
+        };
+        let target = if elapsed_ms < HOLD_APPROACH_MS {
+            high
+        } else if elapsed_ms < HOLD_CONTACT_MS {
+            let t =
+                (elapsed_ms - HOLD_APPROACH_MS) as f64 / HOLD_DESCEND_MS as f64;
+            interpolate_ee_pose(high, low, t)
+        } else {
+            low
+        };
+        Some(target)
+    });
+    HoldCubeTrajectory {
+        target_ee,
+        target_hand: [HandSynergy::Brace; 2],
+    }
+}
+
 fn policy_targets_for(
     active: &ActiveSkill,
     elapsed_ms: u64,
 ) -> ([Option<EndEffectorPose>; 2], [HandSynergy; 2]) {
-    if matches!(active.goal.skill, SkillKind::PickCube) {
-        let trajectory = pick_cube_trajectory(active, elapsed_ms);
-        return (trajectory.target_ee, trajectory.target_hand);
+    match active.goal.skill {
+        SkillKind::PickCube => {
+            let trajectory = pick_cube_trajectory(active, elapsed_ms);
+            (trajectory.target_ee, trajectory.target_hand)
+        }
+        SkillKind::HoldCube => {
+            let trajectory = hold_cube_trajectory(active, elapsed_ms);
+            (trajectory.target_ee, trajectory.target_hand)
+        }
+        _ => policy_targets(&active.goal.params),
     }
-    policy_targets(&active.goal.params)
 }
 
 fn policy_targets(
@@ -1932,11 +2028,12 @@ fn policy_targets(
             hands[side.index()] = *synergy;
         }
         SkillParams::HoldCube { stabilizer, turner } => {
-            hands[stabilizer.index()] = HandSynergy::Power;
-            hands[turner.index()] = HandSynergy::Power;
+            hands[stabilizer.index()] = HandSynergy::Brace;
+            hands[turner.index()] = HandSynergy::Brace;
         }
         SkillParams::Stabilize { side, .. } => {
-            hands[side.index()] = HandSynergy::Power;
+            hands[side.index()] = HandSynergy::Brace;
+            hands[side.opposite().index()] = HandSynergy::Brace;
         }
         SkillParams::ApproachLayer {
             stabilizer, turner, ..
@@ -2689,6 +2786,12 @@ mod tests {
     #[test]
     fn hold_cube_completion_satisfies_queued_layer_precondition() {
         let mut manager = skill_manager_with_completion();
+        manager
+            .skills
+            .skills
+            .get_mut("hold_cube")
+            .expect("hold_cube")
+            .timeout_s = 6.0;
         let initial = snapshot_at([0.2, -0.1, 0.2], [0.2, -0.1, 0.2]);
         manager
             .submit(
@@ -2699,7 +2802,7 @@ mod tests {
                         stabilizer: ArmSide::Left,
                         turner: ArmSide::Right,
                     },
-                    ttl_ms: 1000,
+                    ttl_ms: 6_000,
                 },
                 0,
                 &initial,
@@ -2721,7 +2824,7 @@ mod tests {
                             right: crate::deepseek::protocol::StickerColor::Red,
                         },
                     },
-                    ttl_ms: 1000,
+                    ttl_ms: 6_000,
                 },
                 0,
                 &initial,
@@ -2753,12 +2856,18 @@ mod tests {
                 total_force_n: 1.0,
             },
         ]);
-        let hold_done = manager.step(20, &held);
-        assert!(
-            hold_done.events.iter().any(|event| event.goal_id == 80
-                && event.status == SkillStatus::Done)
-        );
-        let layer_active = manager.step(40, &held);
+        let mut hold_done = None;
+        for now_ms in (20..=4_200).step_by(20) {
+            let step = manager.step(now_ms, &held);
+            if step.events.iter().any(|event| {
+                event.goal_id == 80 && event.status == SkillStatus::Done
+            }) {
+                hold_done = Some(now_ms);
+                break;
+            }
+        }
+        assert!(hold_done.is_some());
+        let layer_active = manager.step(4_220, &held);
         assert_eq!(
             layer_active
                 .command

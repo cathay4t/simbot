@@ -61,6 +61,8 @@ pub enum HandSynergy {
     Open,
     /// Opposed thumb and outer-finger pads close on a layer or cube edge.
     Pinch,
+    /// All five pads curl into a compact side brace without table contact.
+    Brace,
     /// Wider opposed pinch used to approach a cube or layer before closing.
     PinchOpen,
     /// Four fingers curl around a held cube while the thumb braces alongside.
@@ -79,6 +81,7 @@ impl HandSynergy {
         match self {
             Self::Open => "open",
             Self::Pinch => "pinch",
+            Self::Brace => "brace",
             Self::PinchOpen => "pinch_open",
             Self::Power => "power",
             Self::Comb => "comb",
@@ -323,7 +326,9 @@ impl SkillKind {
         }
         match name {
             "open" => Some(Self::HandOpen),
-            "pinch" | "power" | "hook" | "pad" => Some(Self::HandClose),
+            "pinch" | "brace" | "power" | "hook" | "pad" => {
+                Some(Self::HandClose)
+            }
             _ => None,
         }
     }

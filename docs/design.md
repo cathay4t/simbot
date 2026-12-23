@@ -248,6 +248,7 @@ finger joint as an independent control problem in v1:
 
 - `open`: fingers extended for approach and release.
 - `pinch`: thumb and index/middle pads close on a layer or cube edge.
+- `brace`: all five pads curl into one compact side band for a bimanual hold.
 - `power`: all fingers wrap a held cube.
 - `hook`: one or two fingers hook a layer while the palm stabilizes.
 - `pad`: thumb/index pads touch a face without closing around the cube.

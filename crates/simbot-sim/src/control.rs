@@ -1439,17 +1439,18 @@ mod tests {
         config
             .skills
             .skills
-            .get_mut("hold_cube")
-            .expect("hold_cube")
+            .get_mut("stabilize")
+            .expect("stabilize")
             .timeout_s = 10.0;
         let mut runtime =
             ControlRuntime::load(scene(), 3, &config).expect("runtime");
+        runtime.skill_manager.set_cube_held(true);
         let goal = SkillGoal {
             id: 300,
-            skill: SkillKind::HoldCube,
-            params: SkillParams::HoldCube {
-                stabilizer: ArmSide::Left,
-                turner: ArmSide::Right,
+            skill: SkillKind::Stabilize,
+            params: SkillParams::Stabilize {
+                side: ArmSide::Left,
+                face: simbot_core::deepseek::protocol::Face::U,
             },
             ttl_ms: 10_000,
         };

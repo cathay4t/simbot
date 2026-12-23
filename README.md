@@ -31,6 +31,13 @@ six-view presentation, and the 18-move metrics matrix remain open. See
   final grasp has exactly two hand/cube contacts, both on rubber pad geoms,
   with zero safety faults, zero qpos/qvel writes, and zero cube/environment
   actuators.
+- A measured bimanual `HoldCube` skill now approaches with both `brace`
+  hand postures and settles into a stable two-hand hold: 215 ticks
+  (4.30 simulated seconds), left/right contact counts `3/2`, `8.24 N` peak
+  contact force, `0.413 mm` maximum penetration, no self-contact or safety
+  faults, and zero qpos/qvel or cube/environment-actuator writes. The cube
+  remains table-supported; the brace contacts the upper side band, so a
+  lower-layer anchor for face turns is still open.
 - This is not yet an accepted M5 solve: attempts to turn the top layer with a
   single hand still yaw the whole cube, and a two-hand stabilizer/turner pose
   has not yet produced an oracle-verified face permutation. No success-rate
