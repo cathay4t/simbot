@@ -2,7 +2,7 @@
 //! `ObserveCube` and `PlanSolve`.
 
 use base64::Engine;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use thiserror::Error;
 
@@ -200,7 +200,7 @@ pub enum RequestError {
 }
 
 /// Metadata for one encoded image included in an observe request.
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PreparedImageView {
     /// View id shown in the manifest.
     pub view_id: String,
@@ -518,6 +518,12 @@ mod tests {
                 replan_every_n_moves: 1,
                 max_api_calls_per_solve: 120,
                 max_total_moves_per_solve: 200,
+                max_wall_time_s: 1800.0,
+                max_consecutive_invalid_responses: 2,
+                max_consecutive_failed_turns: 1,
+                max_no_progress_plans: 3,
+                max_drops: 0,
+                max_regrasp_attempts: 1,
             },
         }
     }

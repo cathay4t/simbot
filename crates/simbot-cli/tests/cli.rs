@@ -128,21 +128,13 @@ fn every_subcommand_has_help() {
 
 #[test]
 fn planned_commands_do_not_pretend_to_run() {
-    let cases: [&[&str]; 2] = [&["solve", "--seed", "7"], &["eval"]];
-
-    for args in cases {
-        let output = simbot().args(args).output().expect("run stub");
-        assert_eq!(
-            output.status.code(),
-            Some(2),
-            "expected not-implemented exit for {args:?}"
-        );
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        assert!(
-            stderr.contains("planned"),
-            "stub output for {args:?} is unclear:\n{stderr}"
-        );
-    }
+    let output = simbot().arg("eval").output().expect("run stub");
+    assert_eq!(output.status.code(), Some(2));
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("planned"),
+        "eval stub output is unclear:\n{stderr}"
+    );
 }
 
 #[test]
@@ -191,16 +183,36 @@ fn run_paced_idle_reports_deadline_telemetry() {
 }
 
 #[test]
-fn solve_stub_echoes_seed_without_running() {
+fn solve_live_reports_m5_gate_without_motion_or_api() {
     let output = simbot()
+        .current_dir(workspace_root())
         .args(["solve", "--seed", "42"])
         .output()
-        .expect("run solve stub");
+        .expect("run solve live");
+    let stdout = String::from_utf8_lossy(&output.stdout);
     let stderr = String::from_utf8_lossy(&output.stderr);
 
-    assert_eq!(output.status.code(), Some(2));
-    assert!(stderr.contains("seed 42"));
-    assert!(stderr.contains("no simulation or DeepSeek call was made"));
+    assert_eq!(output.status.code(), Some(2), "{stdout}\n{stderr}");
+    assert!(stdout.contains("Seed: 42"), "{stdout}");
+    assert!(stdout.contains("Status: BLOCKED"), "{stdout}");
+    assert!(stdout.contains("M5"), "{stdout}");
+    assert!(
+        stdout.contains("No DeepSeek calls or robot motion were performed"),
+        "{stdout}"
+    );
+}
+
+#[test]
+fn solve_replay_rejects_missing_trace() {
+    let output = simbot()
+        .current_dir(workspace_root())
+        .args(["solve", "--replay", "/no/such/m6-trace.json"])
+        .output()
+        .expect("run solve replay");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+
+    assert_eq!(output.status.code(), Some(1), "{stderr}");
+    assert!(stderr.contains("failed to read solve trace"), "{stderr}");
 }
 
 #[test]
@@ -1171,4 +1183,297 @@ fn pick_instructs_background_daemon_and_reports_measured_lift() {
         second_stdout.contains("hands are not free"),
         "{second_stdout}"
     );
+}
+
+#[test]
+fn solve_replay_accepts_recorded_solved_trace_and_writes_images() {
+    let trace = solve_replay_fixture::solved_trace();
+    let trace_json = trace.to_pretty_json().expect("trace json");
+    let temp = tempfile::tempdir().expect("tempdir");
+    let trace_file = temp.path().join("m6-trace.json");
+    fs::write(&trace_file, trace_json).expect("write trace");
+    let output_dir = temp.path().join("out");
+
+    let output = simbot()
+        .current_dir(workspace_root())
+        .args(["solve", "--replay"])
+        .arg(&trace_file)
+        .arg("--output")
+        .arg(&output_dir)
+        .output()
+        .expect("run solve replay");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+
+    assert!(
+        output.status.success(),
+        "solve replay failed:\nstdout:\n{stdout}\nstderr:\n{stderr}"
+    );
+    assert!(stdout.contains("Mode: replay"), "{stdout}");
+    assert!(stdout.contains("Replay: PASS"), "{stdout}");
+    assert!(stdout.contains("Oracle: PASS"), "{stdout}");
+    assert!(stdout.contains("No-cheat: PASS"), "{stdout}");
+    assert!(stdout.contains("Result: PASS"), "{stdout}");
+
+    let written_trace = output_dir.join("trace.json");
+    assert!(written_trace.is_file(), "{stdout}");
+    let images = fs::read_dir(output_dir.join("images"))
+        .expect("images dir")
+        .collect::<Result<Vec<_>, _>>()
+        .expect("image entries");
+    assert_eq!(images.len(), 3, "{stdout}");
+}
+
+mod solve_replay_fixture {
+    use std::collections::VecDeque;
+
+    use simbot_core::{
+        compiler::CompiledMove,
+        config::DeepSeekImageConfig,
+        deepseek::{
+            CallMetadata, CubeFaceGrids, CubeObservation, CubeOrientation,
+            DeepSeekOperation, ImageView, ObserveCubeRequest,
+            PLAN_SCHEMA_VERSION, PlanSolveRequest, PreparedImageView,
+            SolvePlan, StickerColor, ValidatedCubeObservation,
+            ValidatedSolvePlan, ValidationPolicy, encode_view_jpeg,
+        },
+        task::{
+            MoveExecution, NoCheatTrace, SolveCubeTask, SolveModel,
+            SolveModelError, SolveModelResponse, SolveRuntime,
+            SolveRuntimeError, SolveTaskOptions, SolveTrace,
+        },
+    };
+
+    fn image_config() -> DeepSeekImageConfig {
+        DeepSeekImageConfig {
+            min_per_observation: 3,
+            max_per_observation: 6,
+            max_width_px: 16,
+            max_height_px: 12,
+            jpeg_quality: 80,
+        }
+    }
+
+    fn policy() -> ValidationPolicy {
+        ValidationPolicy {
+            min_confidence: 0.5,
+            max_moves_per_plan: 20,
+        }
+    }
+
+    fn options() -> SolveTaskOptions {
+        SolveTaskOptions {
+            model: "deepseek-flash".to_owned(),
+            images: image_config(),
+            validation: policy(),
+            replan_every_n_moves: 1,
+            max_api_calls: 10,
+            max_total_moves: 20,
+            max_wall_time: std::time::Duration::from_secs(30),
+            max_consecutive_invalid_responses: 2,
+            max_consecutive_failed_turns: 1,
+            max_no_progress_plans: 3,
+            max_drops: 0,
+            max_regrasp_attempts: 1,
+        }
+    }
+
+    fn views() -> Vec<ImageView> {
+        (0..3)
+            .map(|index| {
+                let mut rgb8 = vec![0_u8; 16 * 12 * 3];
+                for (offset, value) in rgb8.iter_mut().enumerate() {
+                    *value = ((offset + index * 23) % 255) as u8;
+                }
+                ImageView::new(
+                    format!("fixture_view_{index}"),
+                    if index.is_multiple_of(2) {
+                        "eye_left"
+                    } else {
+                        "eye_right"
+                    },
+                    0.0,
+                    0.8,
+                    0.1 * index as f64,
+                    16,
+                    12,
+                    rgb8,
+                )
+                .expect("fixture view")
+            })
+            .collect()
+    }
+
+    fn solved_observation() -> CubeObservation {
+        CubeObservation {
+            schema_version: simbot_core::deepseek::OBSERVATION_SCHEMA_VERSION,
+            observation_id: String::new(),
+            faces: CubeFaceGrids {
+                u: [[StickerColor::White; 3]; 3],
+                d: [[StickerColor::Yellow; 3]; 3],
+                f: [[StickerColor::Green; 3]; 3],
+                b: [[StickerColor::Blue; 3]; 3],
+                r: [[StickerColor::Red; 3]; 3],
+                l: [[StickerColor::Orange; 3]; 3],
+            },
+            orientation: CubeOrientation {
+                top: StickerColor::White,
+                front: StickerColor::Green,
+                right: StickerColor::Red,
+            },
+            confidence: 0.99,
+            ambiguous_views: Vec::new(),
+            needs_more_views: false,
+            requested_views: Vec::new(),
+        }
+    }
+
+    struct FixtureModel {
+        images: DeepSeekImageConfig,
+    }
+
+    impl SolveModel for FixtureModel {
+        fn observe_cube(
+            &mut self,
+            request: &ObserveCubeRequest,
+        ) -> Result<SolveModelResponse<ValidatedCubeObservation>, SolveModelError>
+        {
+            let mut observation = solved_observation();
+            observation.observation_id = request.observation_id.clone();
+            let raw_content =
+                serde_json::to_string(&observation).expect("observation json");
+            let validated =
+                ValidatedCubeObservation::new(observation.clone(), &policy())
+                    .expect("valid observation");
+            let mut metadata = CallMetadata::minimal(
+                DeepSeekOperation::ObserveCube,
+                "fixture-prompt-v1",
+                "https://example.test/chat/completions",
+                "deepseek-flash",
+            );
+            metadata.attempts = 1;
+            metadata.latency_ms = 1;
+            metadata.images = request
+                .views
+                .iter()
+                .map(|view| {
+                    let encoded =
+                        encode_view_jpeg(view, &self.images).expect("encode");
+                    PreparedImageView {
+                        view_id: view.view_id.clone(),
+                        camera_name: view.camera_name.clone(),
+                        head_pan_rad: view.head_pan_rad,
+                        head_tilt_rad: view.head_tilt_rad,
+                        sim_time_s: view.sim_time_s,
+                        source_width: view.width,
+                        source_height: view.height,
+                        encoded_width: encoded.width,
+                        encoded_height: encoded.height,
+                        jpeg_bytes: encoded.jpeg.len(),
+                        jpeg_sha256: encoded.sha256,
+                    }
+                })
+                .collect();
+            Ok(SolveModelResponse {
+                value: validated,
+                raw_content,
+                metadata,
+                prompt_version: "fixture-prompt-v1".to_owned(),
+                prompt_text: "fixture prompt".to_owned(),
+            })
+        }
+
+        fn plan_solve(
+            &mut self,
+            request: &PlanSolveRequest,
+        ) -> Result<SolveModelResponse<ValidatedSolvePlan>, SolveModelError>
+        {
+            let observation_id =
+                request.observation.observation_id().to_owned();
+            let plan = SolvePlan {
+                schema_version: PLAN_SCHEMA_VERSION,
+                observation_id: observation_id.clone(),
+                moves: Vec::new(),
+                confidence: 1.0,
+                needs_more_views: false,
+                notes: None,
+            };
+            let validated =
+                ValidatedSolvePlan::new(plan, &observation_id, &policy())
+                    .expect("valid plan");
+            Ok(SolveModelResponse {
+                value: validated,
+                raw_content: "{}".to_owned(),
+                metadata: CallMetadata::minimal(
+                    DeepSeekOperation::PlanSolve,
+                    "fixture-plan-v1",
+                    "https://example.test/chat/completions",
+                    "deepseek-flash",
+                ),
+                prompt_version: "fixture-plan-v1".to_owned(),
+                prompt_text: "fixture plan prompt".to_owned(),
+            })
+        }
+    }
+
+    struct FixtureRuntime {
+        captures: VecDeque<Vec<ImageView>>,
+    }
+
+    impl SolveRuntime for FixtureRuntime {
+        fn capture_views(
+            &mut self,
+            _cycle: u32,
+        ) -> Result<Vec<ImageView>, SolveRuntimeError> {
+            Ok(self.captures.pop_front().expect("capture"))
+        }
+
+        fn execute_move(
+            &mut self,
+            _compiled: &CompiledMove,
+        ) -> Result<MoveExecution, SolveRuntimeError> {
+            panic!("solved fixture must not execute a move")
+        }
+
+        fn place_cube(&mut self) -> Result<MoveExecution, SolveRuntimeError> {
+            Ok(MoveExecution {
+                expected_goals: 0,
+                ticks: 0,
+                sim_time_s: 1.0,
+                final_state_hash: "fixture-place".to_owned(),
+                completed_goals: 0,
+                failed_goals: 0,
+                rejected_goals: 0,
+                safety_faults: Vec::new(),
+                stop_reason: None,
+                max_contact_force_n: 0.0,
+                max_penetration_m: 0.0,
+                cube_position_m: [0.0, -0.12, 0.0285],
+                cube_orientation_quat: [1.0, 0.0, 0.0, 0.0],
+                cube_supported: true,
+                dropped: false,
+                no_cheat: NoCheatTrace {
+                    runtime_audit_passed: true,
+                    cube_actuators: 0,
+                    environment_actuators: 0,
+                    control_writes: 0,
+                    qpos_writes: 0,
+                    qvel_writes: 0,
+                    all_finite: true,
+                },
+                skill_events: Vec::new(),
+            })
+        }
+    }
+
+    pub fn solved_trace() -> SolveTrace {
+        let task = SolveCubeTask::new(options()).expect("task");
+        let mut model = FixtureModel {
+            images: image_config(),
+        };
+        let mut runtime = FixtureRuntime {
+            captures: vec![views()].into(),
+        };
+        task.run(&mut model, &mut runtime, 1)
+    }
 }

@@ -18,8 +18,9 @@ use clap::{Parser, Subcommand, ValueEnum};
                   offscreen stereo capture, and an optional debug viewer; \
                   M3 adds the DeepSeek observation and solve-plan protocol; \
                   M4 adds the 50 Hz control loop, safety, skills, command \
-                  compiler, and safe robot primitives; `up`/`down`/`pick` \
-                  run the robot in the background."
+                  compiler, and safe robot primitives; M6 adds the \
+                  deterministic solve task and offline trace replay; \
+                  `up`/`down`/`pick` run the robot in the background."
 )]
 pub struct Cli {
     /// Directory containing simbot.toml, control.toml, skills.toml, and
@@ -146,11 +147,17 @@ pub enum Commands {
         verify_replay: bool,
     },
 
-    /// Run a DeepSeek-planned physical solve (M6).
+    /// Run or replay a DeepSeek-planned physical solve (M6).
     Solve {
-        /// Deterministic simulation seed.
+        /// Deterministic simulation seed (live mode).
         #[arg(long, default_value_t = 1, value_name = "SEED")]
         seed: u64,
+        /// Directory for trace JSON, images, and reports.
+        #[arg(long, default_value = "captures/m6", value_name = "DIR")]
+        output: PathBuf,
+        /// Replay a recorded solve trace offline instead of using the live API.
+        #[arg(long, value_name = "FILE")]
+        replay: Option<PathBuf>,
     },
 
     /// Run evaluation over recorded runs (M7).

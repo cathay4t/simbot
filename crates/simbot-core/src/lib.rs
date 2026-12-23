@@ -22,6 +22,7 @@ pub mod safety;
 pub mod skill;
 pub mod state;
 pub mod state_hash;
+pub mod task;
 pub mod telemetry;
 
 /// Workspace minimum supported Rust version.

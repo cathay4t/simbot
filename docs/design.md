@@ -917,6 +917,7 @@ simbot/
       src/hands.rs           # deterministic hand synergy targets
       src/telemetry.rs       # headless/paced scheduler + timing telemetry
       src/control.rs         # latest-wins/bounded control handle
+      src/task.rs            # deterministic M6 solve loop, budgets, trace, replay
       src/channel.rs         # bounded queue and latest-wins primitives
       src/deepseek/
         protocol.rs          # CubeObservation/SolvePlan contracts + validation
@@ -928,6 +929,7 @@ simbot/
     simbot-cli/              # binary `simbot`, composition root, eval harness
       src/run.rs             # M4 headless/paced safe-primitive runtime report
       src/observe.rs         # M3 ObserveCube/PlanSolve protocol command
+      src/solve.rs           # M6 live gate and offline solve-trace replay
       src/protocol_capture.rs # M3 test-only six-view protocol capture
       src/main.rs            # CLI: run, observe, solve, eval, probe, doctor
   docs/

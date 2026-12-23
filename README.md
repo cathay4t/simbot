@@ -7,13 +7,16 @@ the only source of vision observations and solve moves; this repository must
 never contain a local deterministic cube solver or local color-recognition
 fallback.
 
-Current milestone: **M5 - Two-handed physical face turns and reorientation**
-(in progress as of 2026-12-23; M0 design-baseline acceptance remains tracked
-separately in [docs/milestones/M0.md](docs/milestones/M0.md)). The production
-pad-grasp `pick_cube` skill is complete and verified through the 50 Hz control
-runtime and safety layer. Physical layer turns, slip recovery, held-cube
-six-view presentation, and the 18-move metrics matrix remain open. See
-[docs/milestones/M5.md](docs/milestones/M5.md) and
+Current milestone: **M6 - DeepSeek-driven end-to-end physical solve** (task
+layer and offline replay started 2026-12-23), with **M5** still in progress
+and gating physical execution. The deterministic `SolveCubeTask`, solve
+budgets, trace schema, and `simbot solve --replay` exist; live `simbot solve`
+reports the M5 bimanual-presentation and layer-turn gate without calling
+DeepSeek or moving the robot. The production pad-grasp `pick_cube` and
+bimanual `hold_cube` skills are complete, but physical layer turns, slip
+recovery, held-cube six-view presentation, and the 18-move matrix remain
+open. See [docs/milestones/M5.md](docs/milestones/M5.md),
+[docs/milestones/M6.md](docs/milestones/M6.md), and
 [docs/design.md](docs/design.md).
 
 ### M5 progress (2026-12-23)
@@ -42,6 +45,28 @@ six-view presentation, and the 18-move metrics matrix remain open. See
   single hand still yaw the whole cube, and a two-hand stabilizer/turner pose
   has not yet produced an oracle-verified face permutation. No success-rate
   or fixed-sequence claims are made yet.
+
+### M6 progress (2026-12-23)
+
+- `simbot-core::task` adds the deterministic M6 Task Layer: validated solve
+  budgets, observe/plan/execute/replan cycles, DeepSeek-observed solved
+  detection, command compilation, and typed safe aborts for low confidence,
+  invalid responses, no progress, failed turns, drops, safety faults, and
+  no-cheat violations. It contains no color recognition or cube solver.
+- The versioned solve trace records seed, options, prompt versions, encoded
+  image hashes, redacted call metadata, parsed observations and plans,
+  compiled goals, measured skill events, per-move state hashes, replay calls,
+  and optional oracle and no-cheat evidence.
+- `simbot solve --replay <trace>` reruns the task from a recorded trace with
+  per-move token and state-hash comparison. A CLI integration test replays a
+  solved fixture trace offline, verifies the oracle and no-cheat evidence,
+  and writes `trace.json` plus the captured JPEG images.
+- `configs/deepseek.toml` now bounds wall time, consecutive invalid
+  responses, consecutive failed turns, no-progress plans, drops, and regrasp
+  attempts in addition to API calls and total moves.
+- Live `simbot solve` is deliberately blocked: the M6 acceptance requires
+  physical bimanual presentation and layer turns, which M5 has not produced
+  yet. No physical solve or real solve trace is claimed.
 
 ## M4 highlights
 

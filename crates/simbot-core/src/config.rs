@@ -316,7 +316,7 @@ pub struct DeepSeekApiConfig {
 }
 
 /// Image count, size, and encoding settings.
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct DeepSeekImageConfig {
     /// Minimum images per observation request.
@@ -365,6 +365,18 @@ pub struct DeepSeekBudgetConfig {
     pub max_api_calls_per_solve: u32,
     /// Maximum total moves per solve.
     pub max_total_moves_per_solve: u32,
+    /// Maximum solve wall time in seconds.
+    pub max_wall_time_s: f64,
+    /// Maximum consecutive invalid model responses before abort.
+    pub max_consecutive_invalid_responses: u32,
+    /// Maximum consecutive failed physical turns before abort.
+    pub max_consecutive_failed_turns: u32,
+    /// Maximum consecutive plans without measurable cube progress.
+    pub max_no_progress_plans: u32,
+    /// Maximum tolerated cube drops before abort.
+    pub max_drops: u32,
+    /// Maximum drop regrasp attempts before abort.
+    pub max_regrasp_attempts: u32,
 }
 
 fn validate_simbot(
@@ -690,6 +702,33 @@ fn validate_deepseek(
         return Err(validation_error(
             path,
             "budgets.max_total_moves_per_solve must be greater than zero",
+        ));
+    }
+    if !budgets.max_wall_time_s.is_finite() || budgets.max_wall_time_s <= 0.0 {
+        return Err(validation_error(
+            path,
+            "budgets.max_wall_time_s must be a finite number greater than \
+             zero",
+        ));
+    }
+    if budgets.max_consecutive_invalid_responses == 0 {
+        return Err(validation_error(
+            path,
+            "budgets.max_consecutive_invalid_responses must be greater \
+             than zero",
+        ));
+    }
+    if budgets.max_consecutive_failed_turns == 0 {
+        return Err(validation_error(
+            path,
+            "budgets.max_consecutive_failed_turns must be greater than \
+             zero",
+        ));
+    }
+    if budgets.max_no_progress_plans == 0 {
+        return Err(validation_error(
+            path,
+            "budgets.max_no_progress_plans must be greater than zero",
         ));
     }
     Ok(())

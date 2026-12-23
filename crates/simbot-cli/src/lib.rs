@@ -10,6 +10,7 @@ pub mod probes;
 pub mod protocol_capture;
 pub mod run;
 pub mod sim_check;
+pub mod solve;
 pub mod view;
 
 use std::{path::Path, process::ExitCode};
@@ -78,13 +79,12 @@ pub fn run(cli: Cli) -> ExitCode {
             idle_only,
             verify_replay,
         ),
-        Commands::Solve { seed } => {
-            logging::init_logging(None);
-            eprintln!(
-                "simbot solve is planned for M6; seed {seed} was parsed but no \
-                 simulation or DeepSeek call was made."
-            );
-            ExitCode::from(EXIT_NOT_IMPLEMENTED)
+        Commands::Solve {
+            seed,
+            output,
+            replay,
+        } => {
+            run_solve_command(&cli.config_dir, &output, seed, replay.as_deref())
         }
         Commands::Eval => {
             logging::init_logging(None);
@@ -395,6 +395,31 @@ fn run_observe_command(
         }
         Err(error) => {
             eprintln!("simbot observe failed: {error}");
+            ExitCode::from(EXIT_FAILURE)
+        }
+    }
+}
+
+fn run_solve_command(
+    config_dir: &Path,
+    output: &Path,
+    seed: u64,
+    replay: Option<&Path>,
+) -> ExitCode {
+    logging::init_logging(None);
+    match solve::run_solve(config_dir, output, seed, replay) {
+        Ok(report) => {
+            print!("{}", report.render());
+            if report.blocked {
+                ExitCode::from(EXIT_NOT_IMPLEMENTED)
+            } else if report.passed {
+                ExitCode::from(EXIT_OK)
+            } else {
+                ExitCode::from(EXIT_FAILURE)
+            }
+        }
+        Err(error) => {
+            eprintln!("simbot solve failed: {error}");
             ExitCode::from(EXIT_FAILURE)
         }
     }

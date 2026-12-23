@@ -147,7 +147,7 @@ impl DeepSeekTransport for UreqTransport<'_> {
 
 /// Metadata recorded for one DeepSeek call. It never contains the API key,
 /// authorization header, request body, or image bytes.
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct CallMetadata {
     /// Operation performed.
     pub operation: DeepSeekOperation,
@@ -188,7 +188,8 @@ pub struct CallMetadata {
 }
 
 impl CallMetadata {
-    fn minimal(
+    /// Construct metadata with only operation, prompt, URL, and model set.
+    pub fn minimal(
         operation: DeepSeekOperation,
         prompt_version: &str,
         url: &str,
@@ -280,6 +281,8 @@ pub struct DeepSeekResponse<T> {
     pub value: T,
     /// Redacted call metadata.
     pub metadata: CallMetadata,
+    /// Model message content that was parsed and validated.
+    pub model_content: String,
 }
 
 /// DeepSeek client failure with safe metadata attached.
@@ -463,6 +466,7 @@ impl<'a> DeepSeekClient<'a> {
         Ok(DeepSeekResponse {
             value: validated,
             metadata,
+            model_content: content,
         })
     }
 
@@ -555,6 +559,7 @@ impl<'a> DeepSeekClient<'a> {
         Ok(DeepSeekResponse {
             value: validated,
             metadata,
+            model_content: content,
         })
     }
 
@@ -984,6 +989,12 @@ mod tests {
                 replan_every_n_moves: 1,
                 max_api_calls_per_solve: 120,
                 max_total_moves_per_solve: 200,
+                max_wall_time_s: 1800.0,
+                max_consecutive_invalid_responses: 2,
+                max_consecutive_failed_turns: 1,
+                max_no_progress_plans: 3,
+                max_drops: 0,
+                max_regrasp_attempts: 1,
             },
         }
     }
