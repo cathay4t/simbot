@@ -469,3 +469,59 @@ fn runtime_place_cube_restores_table_support_for_both_hands() {
         );
     }
 }
+
+fn debug_layer_pinch_targets(side: ArmSide) -> simbot_core::hands::HandTargets {
+    use simbot_core::hands::{synergy_targets};
+    use simbot_core::contracts::HandSynergy;
+    let pinch = synergy_targets(side, HandSynergy::Pinch);
+    let brace = synergy_targets(side, HandSynergy::Brace);
+    simbot_core::hands::HandTargets { index: brace.index, middle: brace.middle, ring: brace.ring, ..pinch }
+}
+
+#[test]
+fn debug_probe_layer_pinch_contacts() {
+    use simbot_core::{contracts::HandSynergy, hands::synergy_targets};
+    use simbot_sim::{ArmKinematics, PalmTarget, World};
+    let mut world = World::load_scene(robot_scene(), 88).unwrap();
+    let kinematics = ArmKinematics::from_model(world.model()).unwrap();
+    let start = world.snapshot().cube.position_m;
+    world.apply_home_controls();
+    let set_hand_targets=|w:&mut World,s:ArmSide,t:simbot_core::hands::HandTargets|{
+        for (finger,target) in [("index",t.index),("middle",t.middle),("ring",t.ring),("pinky",t.pinky)] {
+            for (j,v) in [("mcp",target.mcp_rad),("pip",target.pip_rad),("dip",target.dip_rad)] {w.set_actuator(&format!("{}_{finger}_{j}",s.as_str()),v).unwrap();}
+        }
+        for (j,v) in [("thumb_opposition",t.thumb_opposition_rad),("thumb_flexion",t.thumb_flexion_rad),("thumb_mcp",t.thumb_mcp_rad),("thumb_ip",t.thumb_ip_rad)] {w.set_actuator(&format!("{}_thumb_{j}",s.as_str()).replace("thumb_thumb","thumb"),v).unwrap();}
+    };
+    // above, set arms only; use a tucked-open-ish hand: layer pinch closed is safe high.
+    let set_arm=|w:&mut World,s:ArmSide,q:&[f64;7]|{let p=s.as_str(); for(n,v) in [format!("{p}_arm_shoulder_yaw"),format!("{p}_arm_shoulder_pitch"),format!("{p}_arm_shoulder_roll"),format!("{p}_arm_elbow"),format!("{p}_arm_forearm_roll"),format!("{p}_arm_wrist_pitch"),format!("{p}_arm_wrist_roll")].into_iter().zip(q.iter()){w.set_actuator(&n,*v).unwrap();}};
+    let left_high=PalmTarget{name:"lh",position_m:[start[0],start[1]-0.075,start[2]+0.15],palm_normal:[0.0,1.0,0.0],finger_direction:[0.0,0.0,-1.0]};
+    let right_high=PalmTarget{name:"rh",position_m:[start[0]+0.075,start[1],start[2]+0.15],palm_normal:[-1.0,0.0,0.0],finger_direction:[0.0,0.0,-1.0]};
+    let mut lq=kinematics.solve_ik(ArmSide::Left,&left_high,None).unwrap().joint_positions_rad;
+    let mut rq=kinematics.solve_ik(ArmSide::Right,&right_high,None).unwrap().joint_positions_rad;
+    set_arm(&mut world,ArmSide::Left,&lq); set_arm(&mut world,ArmSide::Right,&rq);
+    set_hand_targets(&mut world,ArmSide::Left,debug_layer_pinch_targets(ArmSide::Left));
+    set_hand_targets(&mut world,ArmSide::Right,debug_layer_pinch_targets(ArmSide::Right));
+    world.step_n(1000);
+    let left_low=PalmTarget{position_m:[start[0],start[1]-0.075,start[2]+0.006],..left_high};
+    let right_low=PalmTarget{position_m:[start[0]+0.075,start[1],start[2]+0.025],..right_high};
+    lq=kinematics.solve_ik(ArmSide::Left,&left_low,Some(lq)).unwrap().joint_positions_rad;
+    rq=kinematics.solve_ik(ArmSide::Right,&right_low,Some(rq)).unwrap().joint_positions_rad;
+    set_arm(&mut world,ArmSide::Left,&lq); set_arm(&mut world,ArmSide::Right,&rq);
+    world.step_n(1200);
+    let before=world.snapshot();
+    let pz=|w:&World|w.hinge_angles_rad().into_iter().find(|h|h.name=="pZ").unwrap().angle_rad;
+    println!("before turn pz={:.3} cube={:?} contacts:",pz(&world).to_degrees(),before.cube.position_m);
+    for c in &before.contacts {let h=c.body1.as_deref().unwrap_or("").starts_with("left_")||c.body2.as_deref().unwrap_or("").starts_with("left_")||c.body1.as_deref().unwrap_or("").starts_with("right_")||c.body2.as_deref().unwrap_or("").starts_with("right_"); if h{println!("  {:?}/{:?} {:?}/{:?} z={:.4} f={:.3}",c.body1,c.body2,c.geom1,c.geom2,c.pos_m[2],c.total_force_n);}}
+    for step in 1..=90 {
+        let angle=-(step as f64).to_radians();
+        let normal=[-angle.cos(), angle.sin(), 0.0];
+        let target=PalmTarget{palm_normal:normal,..right_low};
+        rq=kinematics.solve_ik(ArmSide::Right,&target,Some(rq)).unwrap().joint_positions_rad;
+        set_arm(&mut world,ArmSide::Right,&rq);
+        world.step_n(20);
+        if step%30==0 {println!("step {step}: pz={:.3} core_quat={:?} cube={:?}",pz(&world).to_degrees(),world.snapshot().cube.orientation_quat,world.snapshot().cube.position_m);}
+    }
+    world.step_n(500);
+    let after=world.snapshot();
+    println!("after pz={:.3} core_quat={:?} cube={:?} cubelet={:.3} maxforce={:.3} maxpen={:.6}",pz(&world).to_degrees(),after.cube.orientation_quat,after.cube.position_m,world.max_cubelet_rotation_rad().to_degrees(),after.max_contact_force_n,after.max_penetration_m);
+}

@@ -309,7 +309,7 @@ impl Drop for OffscreenRenderer {
     }
 }
 
-fn flip_vertical(rgb: &mut [u8], width: usize, height: usize) {
+pub(crate) fn flip_vertical(rgb: &mut [u8], width: usize, height: usize) {
     let stride = width * 3;
     for row in 0..height / 2 {
         let top = row * stride;

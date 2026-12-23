@@ -52,12 +52,13 @@ use touch::{TouchDelta, TouchTracker};
 use ui::ViewerUi;
 
 use crate::{
-    camera::MAX_RENDER_GEOMS,
+    camera::{MAX_RENDER_GEOMS, RgbImage, flip_vertical},
     ffi::{
         self, CameraAction, FreeCamera, FreeCameraController, MujocoModel,
         MujocoSnapshot, RenderContext, RenderScene, create_glutin_context,
         create_glutin_window_surface,
     },
+    robot_spec,
 };
 
 // Touch pinch keeps its natural direction; mouse-wheel direction is requested
@@ -66,6 +67,8 @@ const SCROLL_ZOOM: f64 = 0.02;
 const SCROLL_PIXEL_SCALE: f64 = 0.1;
 const TOUCH_ZOOM_GAIN: f64 = 0.8;
 const MAX_PENDING_FRICTION_EDITS: usize = 64;
+const EYE_VIEW_WIDTH: usize = 320;
+const EYE_VIEW_HEIGHT: usize = 240;
 
 /// Shared pause/step/stop and friction-edit control for the viewer and the
 /// simulation thread.
@@ -404,6 +407,9 @@ pub struct Viewer {
     gl: Arc<glow::Context>,
     context: Option<RenderContext>,
     scene: Option<RenderScene>,
+    eye_scene: Option<RenderScene>,
+    eye_cameras: [usize; 2],
+    eye_frames: [Option<RgbImage>; 2],
     pump: EventPump,
     closed: bool,
     camera: FreeCameraController,
@@ -500,8 +506,36 @@ impl Viewer {
 
         let gl = ffi::create_glow_context(&gl_display);
         let model = initial.model_arc();
-        let context = RenderContext::new(&model).map_err(ViewerError::Setup)?;
+        let eye_cameras = [
+            model
+                .find_camera(robot_spec::CAPTURE_CAMERAS[0])
+                .ok_or_else(|| {
+                    ViewerError::Setup(format!(
+                        "robot scene is missing camera `{}`",
+                        robot_spec::CAPTURE_CAMERAS[0]
+                    ))
+                })?,
+            model
+                .find_camera(robot_spec::CAPTURE_CAMERAS[1])
+                .ok_or_else(|| {
+                    ViewerError::Setup(format!(
+                        "robot scene is missing camera `{}`",
+                        robot_spec::CAPTURE_CAMERAS[1]
+                    ))
+                })?,
+        ];
+        let mut context =
+            RenderContext::new(&model).map_err(ViewerError::Setup)?;
+        context
+            .resize_offscreen(EYE_VIEW_WIDTH, EYE_VIEW_HEIGHT)
+            .map_err(|error| {
+                ViewerError::Setup(format!(
+                    "resizing eye camera offscreen buffer: {error}"
+                ))
+            })?;
+        context.select_window();
         let scene = RenderScene::new(&model, MAX_RENDER_GEOMS);
+        let eye_scene = RenderScene::new(&model, MAX_RENDER_GEOMS);
         let ui = ViewerUi::new(&model, &window, &gl)?;
         let camera = FreeCameraController::new(&model);
 
@@ -511,6 +545,9 @@ impl Viewer {
             gl,
             context: Some(context),
             scene: Some(scene),
+            eye_scene: Some(eye_scene),
+            eye_cameras,
+            eye_frames: [None, None],
             pump: EventPump::default(),
             closed: false,
             camera,
@@ -617,11 +654,19 @@ impl Viewer {
                 ))
             })?;
 
+        let mut eye_error = None;
+        match self.render_eye_frames(snapshot) {
+            Ok(frames) => self.eye_frames = frames,
+            Err(error) => eye_error = Some(error.to_string()),
+        }
+
         self.ui.run(
             &self.window,
             &mut self.paused,
             &mut self.step_requested,
             &self.control,
+            &self.eye_frames,
+            eye_error.as_deref(),
         );
         let step_requested =
             self.paused && std::mem::take(&mut self.step_requested);
@@ -671,6 +716,66 @@ impl Viewer {
                 ViewerError::Render(format!("swapping buffers: {error}"))
             })?;
         Ok(())
+    }
+
+    /// Render both eye-camera views offscreen into the window context's
+    /// reusable framebuffer, then restore the window framebuffer.
+    fn render_eye_frames(
+        &mut self,
+        snapshot: &mut MujocoSnapshot,
+    ) -> Result<[Option<RgbImage>; 2], ViewerError> {
+        let model = snapshot.model_arc();
+        let data = snapshot.data_mut();
+        let context = self.context.as_mut().ok_or_else(|| {
+            ViewerError::Render("render context was released".to_owned())
+        })?;
+        context.select_offscreen();
+        ffi::prepare_gl_for_mujoco(&self.gl);
+
+        let viewport = [0, 0, EYE_VIEW_WIDTH as i32, EYE_VIEW_HEIGHT as i32];
+        let result = (|| -> Result<[Option<RgbImage>; 2], ViewerError> {
+            let scene = self.eye_scene.as_mut().ok_or_else(|| {
+                ViewerError::Render("eye render scene was released".to_owned())
+            })?;
+            let mut frames = [None, None];
+            for (index, camera_id) in
+                self.eye_cameras.iter().copied().enumerate()
+            {
+                let camera_name = robot_spec::CAPTURE_CAMERAS[index];
+                scene.reset_default_option();
+                scene.update_fixed_camera(&model, data, camera_id).map_err(
+                    |error| {
+                        ViewerError::Render(format!(
+                            "updating camera `{camera_name}`: {error}"
+                        ))
+                    },
+                )?;
+                context.render(viewport, scene);
+                let mut pixels =
+                    context.read_pixels(viewport).map_err(|error| {
+                        ViewerError::Render(format!(
+                            "reading camera `{camera_name}`: {error}"
+                        ))
+                    })?;
+                flip_vertical(&mut pixels, EYE_VIEW_WIDTH, EYE_VIEW_HEIGHT);
+                frames[index] = Some(
+                    RgbImage::new(
+                        EYE_VIEW_WIDTH as u32,
+                        EYE_VIEW_HEIGHT as u32,
+                        pixels,
+                    )
+                    .map_err(|error| {
+                        ViewerError::Render(format!(
+                            "validating camera `{camera_name}` frame: {error}"
+                        ))
+                    })?,
+                );
+            }
+            Ok(frames)
+        })();
+
+        context.select_window();
+        result
     }
 
     /// Render the newest snapshot waiting in `slot`, or redraw the current

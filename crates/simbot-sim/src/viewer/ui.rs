@@ -5,9 +5,14 @@ use std::sync::Arc;
 use egui_glow::glow;
 use winit::{event::WindowEvent, window::Window};
 
-use crate::ffi::{self, MujocoModel};
+use crate::{
+    camera::RgbImage,
+    ffi::{self, MujocoModel},
+};
 
 use super::{ViewerControl, ViewerError};
+
+const EYE_PREVIEW_SIZE: [f32; 2] = [256.0, 192.0];
 
 struct PendingPaint {
     primitives: Vec<egui::ClippedPrimitive>,
@@ -28,6 +33,7 @@ pub(crate) struct ViewerUi {
     timestep: f64,
     selected_geom: usize,
     controls_expanded: bool,
+    eye_textures: [Option<egui::TextureHandle>; 2],
 }
 
 impl ViewerUi {
@@ -75,6 +81,7 @@ impl ViewerUi {
             timestep: model.timestep(),
             selected_geom: 0,
             controls_expanded: false,
+            eye_textures: [None, None],
         })
     }
 
@@ -93,17 +100,21 @@ impl ViewerUi {
         paused: &mut bool,
         step_requested: &mut bool,
         control: &ViewerControl,
+        eye_frames: &[Option<RgbImage>; 2],
+        eye_error: Option<&str>,
     ) {
         let raw_input = self.state.take_egui_input(window);
         let egui_ctx = &self.egui_ctx;
         let geom_names = &self.geom_names;
         let frictions = &mut self.frictions;
         let selected_geom = &mut self.selected_geom;
+        let eye_textures = &mut self.eye_textures;
         let mut controls_expanded = self.controls_expanded;
         let mut scene_rect = self.scene_rect;
         let timestep = self.timestep;
 
         let full_output = egui_ctx.run_ui(raw_input, |ui| {
+            update_eye_textures(ui.ctx(), eye_textures, eye_frames);
             egui::Panel::left("simbot_controls")
                 .default_size(290.0)
                 .resizable(true)
@@ -228,6 +239,8 @@ impl ViewerUi {
             if toggle.inner.on_hover_text(hint).clicked() {
                 controls_expanded = !controls_expanded;
             }
+
+            eye_camera_overlay(ui, eye_textures, eye_error);
         });
 
         self.scene_rect = scene_rect;
@@ -285,10 +298,147 @@ impl ViewerUi {
     }
 }
 
+fn update_eye_textures(
+    ctx: &egui::Context,
+    textures: &mut [Option<egui::TextureHandle>; 2],
+    frames: &[Option<RgbImage>; 2],
+) {
+    for (index, frame) in frames.iter().enumerate() {
+        let Some(frame) = frame else {
+            continue;
+        };
+        let image = egui::ColorImage::from_rgb(
+            [frame.width as usize, frame.height as usize],
+            &frame.pixels,
+        );
+        if let Some(texture) = &mut textures[index] {
+            texture.set(image, egui::TextureOptions::LINEAR);
+        } else {
+            textures[index] = Some(ctx.load_texture(
+                format!("simbot_eye_camera_{index}"),
+                image,
+                egui::TextureOptions::LINEAR,
+            ));
+        }
+    }
+}
+
+fn eye_camera_overlay(
+    ui: &egui::Ui,
+    textures: &[Option<egui::TextureHandle>; 2],
+    error: Option<&str>,
+) {
+    if error.is_none() && textures.iter().all(Option::is_none) {
+        return;
+    }
+
+    let margin = 12.0;
+    let content_rect = ui.ctx().content_rect();
+    let preview_size = egui::vec2(EYE_PREVIEW_SIZE[0], EYE_PREVIEW_SIZE[1]);
+    egui::Area::new(egui::Id::new("simbot_eye_cameras"))
+        .order(egui::Order::Foreground)
+        .fixed_pos(egui::pos2(
+            content_rect.right() - margin,
+            content_rect.top() + margin,
+        ))
+        .pivot(egui::Align2::RIGHT_TOP)
+        .show(ui.ctx(), |ui| {
+            egui::Frame::popup(ui.style()).show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.strong("Robot eyes");
+                    ui.label(
+                        egui::RichText::new("live camera feed").small().weak(),
+                    );
+                });
+                if let Some(error) = error {
+                    ui.colored_label(ui.visuals().error_fg_color, error);
+                }
+                ui.horizontal(|ui| {
+                    for (index, label) in
+                        ["eye_left", "eye_right"].into_iter().enumerate()
+                    {
+                        ui.vertical(|ui| {
+                            if let Some(texture) = &textures[index] {
+                                ui.add(
+                                    egui::Image::new(texture)
+                                        .fit_to_exact_size(preview_size)
+                                        .corner_radius(6.0),
+                                );
+                            } else {
+                                let (rect, _) = ui.allocate_exact_size(
+                                    preview_size,
+                                    egui::Sense::hover(),
+                                );
+                                ui.painter().rect_filled(
+                                    rect,
+                                    6.0,
+                                    ui.visuals().extreme_bg_color,
+                                );
+                                ui.painter().text(
+                                    rect.center(),
+                                    egui::Align2::CENTER_CENTER,
+                                    "No frame",
+                                    egui::FontId::proportional(13.0),
+                                    ui.visuals().weak_text_color(),
+                                );
+                            }
+                            ui.label(egui::RichText::new(label).small());
+                        });
+                    }
+                });
+            });
+        });
+}
+
 impl Drop for ViewerUi {
     fn drop(&mut self) {
         if let Some(pending) = &mut self.pending {
             pending.textures_delta.clear();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn frame(width: u32, height: u32, byte: u8) -> RgbImage {
+        RgbImage::new(
+            width,
+            height,
+            vec![byte; width as usize * height as usize * 3],
+        )
+        .expect("test frame")
+    }
+
+    #[test]
+    fn eye_frames_create_and_resize_egui_textures() {
+        let ctx = egui::Context::default();
+        let mut textures = [None, None];
+
+        let frames = [Some(frame(4, 3, 16)), None];
+        let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+            update_eye_textures(ui.ctx(), &mut textures, &frames);
+        });
+        output.textures_delta.clear();
+        assert_eq!(
+            textures[0].as_ref().map(egui::TextureHandle::size),
+            Some([4, 3])
+        );
+        assert!(textures[1].is_none());
+
+        let frames = [Some(frame(2, 2, 32)), Some(frame(1, 2, 64))];
+        let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+            update_eye_textures(ui.ctx(), &mut textures, &frames);
+        });
+        output.textures_delta.clear();
+        assert_eq!(
+            textures[0].as_ref().map(egui::TextureHandle::size),
+            Some([2, 2])
+        );
+        assert_eq!(
+            textures[1].as_ref().map(egui::TextureHandle::size),
+            Some([1, 2])
+        );
     }
 }

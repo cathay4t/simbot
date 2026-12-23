@@ -373,7 +373,8 @@ cargo run -p simbot-cli -- run --mode paced --idle-only --max-ticks 3
 - Viewer controls: left drag orbits, right drag pans, middle drag or the wheel
   zooms, one-finger touch orbits, and two-finger pinch zooms. The collapsed left
   panel opens for pause/single-step and per-geom sliding, torsional, and rolling
-  friction sliders.
+  friction sliders. Live `eye_left` and `eye_right` camera images are overlaid
+  in the top-right corner and update with the simulation.
 - MuJoCo's native viewer (if installed and a display is available):
   `simulate assets/robots/simbot/scene.xml`.
 - Headless simulation check with the robot at home:
