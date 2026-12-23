@@ -5,7 +5,10 @@ use simbot_core::{
     contracts::{ArmSide, SkillGoal, SkillKind, SkillParams},
     telemetry::TickMode,
 };
-use simbot_sim::{ControlRunOptions, ControlRuntime};
+use simbot_sim::{
+    ControlRunOptions, ControlRuntime, DEFAULT_SCRAMBLE_MOVES,
+    oracle::{StickerColor, extract_facelets},
+};
 
 fn workspace_root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -134,6 +137,119 @@ fn runtime_pick_cube_uses_pad_contact_and_lifts_for_both_hands() {
             .collect::<Vec<_>>();
         assert!(pad_names.iter().any(|name| name.contains("thumb_pad")));
         assert!(pad_names.iter().any(|name| name.contains("pinky_pad")));
+    }
+}
+
+#[test]
+fn random_scrambles_are_legal_unsolved_and_pickable() {
+    let config = ConfigBundle::load_from_dir(&workspace_root().join("configs"))
+        .expect("configs");
+    for (trial, scramble_seed) in
+        [0_u64, 1, 17, 42, 2026].into_iter().enumerate()
+    {
+        let mut runtime =
+            ControlRuntime::load(robot_scene(), 70 + trial as u64, &config)
+                .expect("runtime");
+        let scramble = runtime
+            .scramble_cube_for_setup(scramble_seed)
+            .expect("random scramble");
+        assert!(!scramble.moves().is_empty());
+        assert!(scramble.moves().len() >= DEFAULT_SCRAMBLE_MOVES);
+        let initial = runtime.snapshot();
+        assert!(initial.finite);
+        assert!((initial.cube.position_m[0]).abs() < 1.0e-4);
+        assert!((initial.cube.position_m[1] + 0.12).abs() < 1.0e-4);
+        let facelets =
+            extract_facelets(runtime.world()).expect("scrambled oracle");
+        assert!(
+            !facelets.is_solved(),
+            "seed {scramble_seed}: scramble was still solved"
+        );
+        assert_color_counts(&facelets);
+
+        let settle = runtime
+            .run(ControlRunOptions::ticks(TickMode::Headless, 10))
+            .expect("settle run");
+        assert!(settle.setup_qpos_writes >= 26);
+        assert_eq!(settle.qpos_writes, 0);
+        assert_eq!(settle.qvel_writes, 0);
+        let settled = runtime.snapshot();
+        assert!(
+            settled.cube_speed_m_s() <= 0.05,
+            "seed {scramble_seed}: cube did not settle: {settled:#?}"
+        );
+        let settled_facelets =
+            extract_facelets(runtime.world()).expect("settled oracle");
+        assert!(
+            !settled_facelets.is_solved(),
+            "seed {scramble_seed}: cube became solved after settling"
+        );
+        assert_color_counts(&settled_facelets);
+        assert!(
+            settled.contacts.iter().any(|contact| {
+                let cube = |body: Option<&str>| body.is_some_and(is_cube_body);
+                let support = |body: Option<&str>| {
+                    body.is_some_and(|name| {
+                        matches!(name, "table" | "table_mat" | "floor")
+                    })
+                };
+                (cube(contact.body1.as_deref())
+                    && support(contact.body2.as_deref()))
+                    || (cube(contact.body2.as_deref())
+                        && support(contact.body1.as_deref()))
+            }),
+            "seed {scramble_seed}: cube is not table-supported: {settled:#?}"
+        );
+
+        let start = settled.cube.position_m;
+        let goal = SkillGoal {
+            id: 1_000 + trial as u64,
+            skill: SkillKind::PickCube,
+            params: SkillParams::PickCube {
+                side: ArmSide::Right,
+                lift_height_m: 0.08,
+            },
+            ttl_ms: 12_000,
+        };
+        let report = runtime
+            .run_goals(
+                vec![goal],
+                ControlRunOptions::until_idle(TickMode::Headless, 600),
+            )
+            .expect("pick run");
+        let final_snapshot = runtime.snapshot();
+        assert!(report.passed, "seed {scramble_seed}: {report:#?}");
+        assert_eq!(report.completed_goals, 1);
+        assert_eq!(report.failed_goals, 0);
+        assert_eq!(report.rejected_goals, 0);
+        assert!(report.safety_faults.is_empty());
+        assert!(report.setup_qpos_writes >= 26);
+        assert_eq!(report.qpos_writes, 0);
+        assert_eq!(report.qvel_writes, 0);
+        assert!(
+            final_snapshot.cube.position_m[2] >= start[2] + 0.07,
+            "seed {scramble_seed}: final cube {:?}",
+            final_snapshot.cube.position_m
+        );
+    }
+}
+
+fn assert_color_counts(facelets: &simbot_sim::oracle::CubeFacelets) {
+    for color in [
+        StickerColor::White,
+        StickerColor::Yellow,
+        StickerColor::Green,
+        StickerColor::Blue,
+        StickerColor::Red,
+        StickerColor::Orange,
+    ] {
+        let count = facelets
+            .faces()
+            .iter()
+            .flatten()
+            .filter(|sticker| **sticker == color)
+            .count();
+        assert_eq!(count, 9, "color {color:?} appears {count} times");
     }
 }
 

@@ -34,7 +34,8 @@ use simbot_core::{
 };
 use simbot_sim::{
     ControlDaemonOptions, ControlDaemonStatus, ControlDaemonViewer,
-    ControlRuntime, SnapshotSlot, Viewer, ViewerControl, ffi::MujocoModel,
+    ControlRuntime, DeterministicRng, SnapshotSlot, Viewer, ViewerControl,
+    ffi::MujocoModel,
 };
 
 const PID_FILE: &str = "daemon.pid";
@@ -456,6 +457,7 @@ pub fn run_up(
     config_dir: &Path,
     runtime_dir: &Path,
     headless: bool,
+    seed: Option<u64>,
 ) -> Result<DaemonReport, String> {
     let paths = DaemonPaths::new(runtime_dir.to_path_buf());
     paths.prepare()?;
@@ -466,6 +468,7 @@ pub fn run_up(
             read_status_snapshot(&paths).ok().as_ref(),
             true,
             headless,
+            None,
         ));
     }
 
@@ -490,6 +493,7 @@ pub fn run_up(
                             read_status_snapshot(&paths).ok().as_ref(),
                             true,
                             headless,
+                            None,
                         ));
                     }
                     if lock_holder_alive(&paths) {
@@ -503,6 +507,7 @@ pub fn run_up(
                                 read_status_snapshot(&paths).ok().as_ref(),
                                 true,
                                 headless,
+                                None,
                             ));
                         }
                         if lock_holder_alive(&paths) {
@@ -533,6 +538,7 @@ pub fn run_up(
     let _ = writeln!(lock, "{}", std::process::id());
     drop(lock);
     paths.clean_stale_state()?;
+    let scramble_seed = seed.unwrap_or_else(fresh_scramble_seed);
 
     let exe = match std::env::current_exe() {
         Ok(exe) => exe,
@@ -563,7 +569,9 @@ pub fn run_up(
         .arg(config_dir)
         .arg("--runtime-dir")
         .arg(runtime_dir)
-        .arg("daemon");
+        .arg("daemon")
+        .arg("--seed")
+        .arg(scramble_seed.to_string());
     if headless {
         command.arg("--headless");
     }
@@ -606,7 +614,14 @@ pub fn run_up(
             && status.pid == pid
             && status.ready
         {
-            return Ok(up_report(pid, &paths, Some(&status), false, headless));
+            return Ok(up_report(
+                pid,
+                &paths,
+                Some(&status),
+                false,
+                headless,
+                Some(scramble_seed),
+            ));
         }
         if Instant::now() >= deadline {
             let _ = child.kill();
@@ -647,12 +662,25 @@ fn wait_for_starting_daemon(
     None
 }
 
+fn fresh_scramble_seed() -> u64 {
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|duration| duration.as_nanos())
+        .unwrap_or(0);
+    let sequence = UNIQUE_COUNTER.fetch_add(1, Ordering::Relaxed);
+    let mixed = (nanos as u64)
+        ^ (u64::from(std::process::id()) << 32)
+        ^ sequence.wrapping_mul(0x9e37_79b9_7f4a_7c15);
+    DeterministicRng::new(mixed).next_u64()
+}
+
 fn up_report(
     pid: u32,
     paths: &DaemonPaths,
     status: Option<&DaemonStatusSnapshot>,
     already_running: bool,
     headless_requested: bool,
+    scramble_seed: Option<u64>,
 ) -> DaemonReport {
     let mut lines = vec!["simbot up".to_owned()];
     lines.push(format!(
@@ -675,14 +703,20 @@ fn up_report(
         None => "starting".to_owned(),
     };
     lines.push(format!("Viewer: {viewer_line}"));
+    if let Some(seed) = scramble_seed {
+        lines.push(format!("Scramble seed: {seed}"));
+    }
     if let Some(status) = status {
         lines.push(format!(
-            "Status: state={} ticks={} sim_time={:.3}s cube_z={:.4}m viewer={}",
-            status.state,
-            status.ticks,
-            status.sim_time_s,
+            "Status: state={} ticks={} sim_time={:.3}s viewer={}",
+            status.state, status.ticks, status.sim_time_s, status.viewer
+        ));
+        lines.push(format!(
+            "Cube: position_m=[{:.4}, {:.4}, {:.4}] speed_m_s={:.4}",
+            status.cube_position_m[0],
+            status.cube_position_m[1],
             status.cube_position_m[2],
-            status.viewer
+            status.cube_speed_m_s
         ));
     }
     lines.push(format!("Log: {}", paths.log.display()));
@@ -883,6 +917,7 @@ pub fn run_daemon_foreground(
     config_dir: &Path,
     runtime_dir: &Path,
     headless: bool,
+    scramble_seed: u64,
 ) -> Result<DaemonReport, String> {
     let paths = DaemonPaths::new(runtime_dir.to_path_buf());
     paths.prepare()?;
@@ -937,6 +972,14 @@ pub fn run_daemon_foreground(
         ControlRuntime::load(&scene_path, simulation.seed, &config).map_err(
             |error| format!("failed to initialize control runtime: {error}"),
         )?;
+    let scramble = runtime
+        .scramble_cube_for_setup(scramble_seed)
+        .map_err(|error| format!("failed to scramble cube: {error}"))?;
+    tracing::info!(
+        "cube initial scramble seed={} moves={}",
+        scramble_seed,
+        scramble
+    );
 
     let viewer_control = ViewerControl::new();
     let slot = SnapshotSlot::new();
@@ -1076,12 +1119,13 @@ pub fn run_daemon_foreground(
     let report = control_result?;
 
     tracing::info!(
-        "simbot daemon stopped ticks={} sim_time={:.3}s hash={} faults={} qpos_writes={} qvel_writes={}",
+        "simbot daemon stopped ticks={} sim_time={:.3}s hash={} faults={} qpos_writes={} setup_qpos_writes={} qvel_writes={}",
         report.ticks,
         report.sim_time_s,
         report.final_state_hash,
         report.safety_faults.len(),
         report.qpos_writes,
+        report.setup_qpos_writes,
         report.qvel_writes
     );
     let lines = vec![

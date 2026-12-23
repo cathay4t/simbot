@@ -17,6 +17,7 @@ pub mod model;
 pub mod oracle;
 pub mod policy;
 pub mod rng;
+pub mod scramble;
 pub mod state;
 pub mod viewer;
 
@@ -44,6 +45,7 @@ pub use model::{
 };
 pub use policy::ScriptedPolicy;
 pub use rng::DeterministicRng;
+pub use scramble::{CubeScramble, DEFAULT_SCRAMBLE_MOVES, ScrambleError};
 pub use state::{
     ActuatorForceState, ContactMetrics, ContactSummary, CubeState,
     EndEffectorState, HingeAngle, JointState, JointTorqueState, RobotState,

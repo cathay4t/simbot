@@ -352,6 +352,7 @@ cargo run -p simbot-cli -- observe --scramble d-layer --output captures/m3-d
 cargo run -p simbot-cli -- observe --replay tests/recorded_deepseek/m3_valid_bundle.json --scramble d-layer --output captures/m3-replay
 cargo run -p simbot-cli -- view
 cargo run -p simbot-cli -- up
+cargo run -p simbot-cli -- up --seed 42
 cargo run -p simbot-cli -- pick --hand right
 cargo run -p simbot-cli -- down
 cargo run -p simbot-cli -- run
@@ -392,7 +393,11 @@ cargo run -p simbot-cli -- down            # stop the background daemon
 ```
 
 - `up` launches a detached `simbot daemon` process that loads the configured
-  scene, owns the only MuJoCo world, and runs the 50 Hz paced control loop.
+  scene, owns the only MuJoCo world, and runs the 50 Hz paced control loop. On
+  every new launch it applies a seeded legal 20-move scramble to the cube while
+  leaving it upright at the normal workspace position; `--seed <N>` reproduces
+  the scramble, while omitting it draws a fresh seed. The seed is printed by
+  `up`, and the seed plus move sequence are recorded in `daemon.log`.
   It waits for the daemon to report ready (after five settled ticks) and
   returns to the shell. By default it also opens the built-in debug viewer
   window showing the same live simulation; if no X11/Wayland display is

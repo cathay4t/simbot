@@ -50,8 +50,8 @@ pub fn run(cli: Cli) -> ExitCode {
             validation_retries,
             scramble,
         ),
-        Commands::Up { headless } => {
-            run_up(&cli.config_dir, cli.runtime_dir.as_deref(), headless)
+        Commands::Up { headless, seed } => {
+            run_up(&cli.config_dir, cli.runtime_dir.as_deref(), headless, seed)
         }
         Commands::Down => run_down(cli.runtime_dir.as_deref()),
         Commands::Pick {
@@ -64,9 +64,12 @@ pub fn run(cli: Cli) -> ExitCode {
             lift_height_m,
             timeout_s,
         ),
-        Commands::Daemon { headless } => {
-            run_daemon(&cli.config_dir, cli.runtime_dir.as_deref(), headless)
-        }
+        Commands::Daemon { headless, seed } => run_daemon(
+            &cli.config_dir,
+            cli.runtime_dir.as_deref(),
+            headless,
+            seed,
+        ),
         Commands::Run {
             mode,
             max_ticks,
@@ -145,6 +148,7 @@ fn run_up(
     config_dir: &Path,
     runtime_dir: Option<&Path>,
     headless: bool,
+    seed: Option<u64>,
 ) -> ExitCode {
     let runtime_dir = match daemon::resolve_runtime_dir(runtime_dir) {
         Ok(path) => path,
@@ -153,7 +157,7 @@ fn run_up(
             return ExitCode::from(EXIT_FAILURE);
         }
     };
-    match daemon::run_up(config_dir, &runtime_dir, headless) {
+    match daemon::run_up(config_dir, &runtime_dir, headless, seed) {
         Ok(report) => {
             print!("{}", report.render());
             if report.passed {
@@ -226,6 +230,7 @@ fn run_daemon(
     config_dir: &Path,
     runtime_dir: Option<&Path>,
     headless: bool,
+    seed: u64,
 ) -> ExitCode {
     let runtime_dir = match daemon::resolve_runtime_dir(runtime_dir) {
         Ok(path) => path,
@@ -234,7 +239,12 @@ fn run_daemon(
             return ExitCode::from(EXIT_FAILURE);
         }
     };
-    match daemon::run_daemon_foreground(config_dir, &runtime_dir, headless) {
+    match daemon::run_daemon_foreground(
+        config_dir,
+        &runtime_dir,
+        headless,
+        seed,
+    ) {
         Ok(report) => {
             print!("{}", report.render());
             if report.passed {

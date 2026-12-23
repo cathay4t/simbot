@@ -1251,6 +1251,82 @@ impl MujocoData {
         unsafe { mj_forward(model.raw, self.raw) };
     }
 
+    /// Set one joint's generalized position and clear its velocity without
+    /// stepping.
+    ///
+    /// This is an explicit setup-only path for initial cube state. The control
+    /// runtime never calls it after the first control tick.
+    pub fn set_joint_qpos_for_setup(
+        &mut self,
+        model: &MujocoModel,
+        joint_id: usize,
+        values: &[f64],
+    ) -> Result<(), String> {
+        self.assert_model(model);
+        let joint_type = model
+            .joint_type(joint_id)
+            .ok_or_else(|| format!("joint {joint_id} is out of range"))?;
+        let (qpos_count, dof_count) = match joint_type {
+            JOINT_FREE => (7, 6),
+            JOINT_BALL => (4, 3),
+            JOINT_SLIDE | JOINT_HINGE => (1, 1),
+            other => {
+                return Err(format!(
+                    "joint {joint_id} has unsupported type {other}"
+                ));
+            }
+        };
+        if values.len() != qpos_count {
+            return Err(format!(
+                "joint {joint_id} expects {qpos_count} qpos values, got {}",
+                values.len()
+            ));
+        }
+        if !values.iter().all(|value| value.is_finite()) {
+            return Err(format!(
+                "joint {joint_id} setup qpos contains non-finite values"
+            ));
+        }
+        let mut normalized = values.to_vec();
+        if joint_type == JOINT_BALL {
+            let norm =
+                values.iter().map(|value| value * value).sum::<f64>().sqrt();
+            if !norm.is_finite() || norm <= 0.5 {
+                return Err(format!(
+                    "joint {joint_id} quaternion norm {norm} is invalid"
+                ));
+            }
+            for value in &mut normalized {
+                *value /= norm;
+            }
+        }
+        let qpos_adr = model
+            .joint_qposadr(joint_id)
+            .ok_or_else(|| format!("joint {joint_id} has no qpos address"))?;
+        let dof_adr = model
+            .joint_dofadr(joint_id)
+            .ok_or_else(|| format!("joint {joint_id} has no dof address"))?;
+        if qpos_adr + qpos_count > model.nq()
+            || dof_adr + dof_count > model.nv()
+        {
+            return Err(format!("joint {joint_id} state exceeds model layout"));
+        }
+        // SAFETY: the qpos/dof addresses and widths were checked against the
+        // paired model, `normalized` has the exact joint qpos width, and
+        // `self.raw` is valid for that model.
+        unsafe {
+            let qpos = (*self.raw).qpos.add(qpos_adr);
+            for (index, value) in normalized.iter().enumerate() {
+                qpos.add(index).write(*value);
+            }
+            let qvel = (*self.raw).qvel.add(dof_adr);
+            for index in 0..dof_count {
+                qvel.add(index).write(0.0);
+            }
+        }
+        Ok(())
+    }
+
     /// Advance physics by one model timestep.
     pub fn step(&mut self, model: &MujocoModel) {
         self.assert_model(model);

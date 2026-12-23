@@ -101,6 +101,10 @@ pub enum Commands {
         /// Do not open the optional desktop viewer window.
         #[arg(long)]
         headless: bool,
+        /// Seed for the random legal cube scramble; omit for a fresh
+        /// scramble on every launch.
+        #[arg(long, value_name = "SEED")]
+        seed: Option<u64>,
     },
 
     /// Stop the background MuJoCo/robot daemon.
@@ -125,6 +129,9 @@ pub enum Commands {
         /// Do not open the optional desktop viewer window.
         #[arg(long)]
         headless: bool,
+        /// Seed for the random legal cube scramble chosen by `up`.
+        #[arg(long, value_name = "SEED", default_value_t = 1)]
+        seed: u64,
     },
 
     /// Run the M4 control loop and safe robot primitives.

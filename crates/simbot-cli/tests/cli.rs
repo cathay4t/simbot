@@ -23,9 +23,13 @@ struct BackgroundDaemon {
 
 impl BackgroundDaemon {
     fn start() -> Self {
+        Self::start_with_seed(1)
+    }
+
+    fn start_with_seed(seed: u64) -> Self {
         let runtime = tempfile::tempdir().expect("runtime tempdir");
         let output = simbot_in(runtime.path())
-            .args(["up", "--headless"])
+            .args(["up", "--headless", "--seed", &seed.to_string()])
             .output()
             .expect("simbot up");
         assert!(
@@ -1079,6 +1083,8 @@ fn up_down_lifecycle_starts_and_stops_background_daemon() {
     assert!(stdout.contains("simbot up"), "{stdout}");
     assert!(stdout.contains("Daemon: running"), "{stdout}");
     assert!(stdout.contains("Viewer: disabled"), "{stdout}");
+    assert!(stdout.contains("Scramble seed:"), "{stdout}");
+    assert!(stdout.contains("Cube: position_m="), "{stdout}");
     assert!(stdout.contains("Result: PASS"), "{stdout}");
 
     let status_path = runtime.path().join("status.json");
@@ -1132,6 +1138,61 @@ fn up_down_lifecycle_starts_and_stops_background_daemon() {
         String::from_utf8_lossy(&down_again.stdout)
             .contains("Daemon: not running")
     );
+}
+
+#[test]
+fn up_seed_reproduces_random_scramble() {
+    let runtime = tempfile::tempdir().expect("runtime tempdir");
+    let seed = 17_u64;
+    let mut observed = Vec::new();
+    for _ in 0..2 {
+        let up = simbot_in(runtime.path())
+            .args(["up", "--headless", "--seed", &seed.to_string()])
+            .output()
+            .expect("simbot up");
+        let stdout = String::from_utf8_lossy(&up.stdout);
+        let stderr = String::from_utf8_lossy(&up.stderr);
+        assert!(
+            up.status.success(),
+            "simbot up failed:\nstdout:\n{stdout}\nstderr:\n{stderr}"
+        );
+        assert!(
+            stdout.contains(&format!("Scramble seed: {seed}")),
+            "{stdout}"
+        );
+        let status: serde_json::Value = serde_json::from_str(
+            &fs::read_to_string(runtime.path().join("status.json"))
+                .expect("read status.json"),
+        )
+        .expect("parse status.json");
+        assert_eq!(status["state"], "running");
+        assert_eq!(status["ready"], true);
+        let position = status["cube_position_m"]
+            .as_array()
+            .expect("cube position array")
+            .iter()
+            .map(|value| value.as_f64().expect("cube coordinate"))
+            .collect::<Vec<_>>();
+        assert_eq!(position.len(), 3);
+        assert!((position[0] - 0.0).abs() < 1.0e-4);
+        assert!((position[1] - (-0.12)).abs() < 1.0e-4);
+        let log = fs::read_to_string(runtime.path().join("daemon.log"))
+            .expect("read daemon log");
+        let scramble = log
+            .lines()
+            .rfind(|line| line.contains("cube initial scramble"))
+            .and_then(|line| line.split_once("moves="))
+            .map(|(_, moves)| moves.to_owned())
+            .expect("scramble move log");
+        observed.push(scramble);
+
+        let down = simbot_in(runtime.path())
+            .arg("down")
+            .output()
+            .expect("simbot down");
+        assert!(down.status.success(), "simbot down failed: {down:?}");
+    }
+    assert_eq!(observed[0], observed[1]);
 }
 
 #[test]

@@ -193,12 +193,14 @@ fn append_report(
     }
     lines.push(format!(
         "  no-cheat: audit={} cube_actuators={} environment_actuators={} \
-         control_writes={} qpos_writes={} qvel_writes={} finite={}",
+         control_writes={} qpos_writes={} setup_qpos_writes={} \
+         qvel_writes={} finite={}",
         report.runtime_audit_passed,
         report.cube_actuators,
         report.environment_actuators,
         report.control_writes,
         report.qpos_writes,
+        report.setup_qpos_writes,
         report.qvel_writes,
         report.all_finite
     ));

@@ -140,8 +140,11 @@ pub struct ControlRunReport {
     pub control_writes: u64,
     /// Extra safety-authority ticks executed to hold after post-step faults.
     pub emergency_hold_ticks: usize,
-    /// Static `qpos` API-audit result (must be zero; no writer is exposed).
+    /// Direct `qpos` writes during runtime control (must be zero). Cube
+    /// scramble setup is counted separately in `setup_qpos_writes`.
     pub qpos_writes: u64,
+    /// Direct setup-only `qpos` writes from the initial cube scramble.
+    pub setup_qpos_writes: u64,
     /// Static `qvel` API-audit result (must be zero; no writer is exposed).
     pub qvel_writes: u64,
     /// Latched stop reason, when present.
@@ -262,8 +265,11 @@ pub struct ControlDaemonReport {
     pub control_writes: u64,
     /// Extra safety-authority ticks executed to hold after post-step faults.
     pub emergency_hold_ticks: u64,
-    /// Static `qpos` API-audit result (must be zero; no writer is exposed).
+    /// Direct `qpos` writes during runtime control (must be zero). Cube
+    /// scramble setup is counted separately in `setup_qpos_writes`.
     pub qpos_writes: u64,
+    /// Direct setup-only `qpos` writes from the initial cube scramble.
+    pub setup_qpos_writes: u64,
     /// Static `qvel` API-audit result (must be zero; no writer is exposed).
     pub qvel_writes: u64,
     /// Latched stop reason, when present.
@@ -392,6 +398,18 @@ impl ControlRuntime {
     /// Read-only access to the world metadata/audit.
     pub fn world(&self) -> &World {
         &self.world
+    }
+
+    /// Apply a seeded legal scramble before the first tick.
+    ///
+    /// This is a setup operation for the background daemon. It returns the
+    /// applied scramble for logging and reproducibility. Calling it after
+    /// the world has stepped is rejected.
+    pub fn scramble_cube_for_setup(
+        &mut self,
+        seed: u64,
+    ) -> Result<crate::scramble::CubeScramble, ControlRuntimeError> {
+        Ok(self.world.scramble_cube_for_setup(seed)?)
     }
 
     /// Clear latched safety and skill stops explicitly.
@@ -553,6 +571,7 @@ impl ControlRuntime {
             control_writes,
             emergency_hold_ticks: state.emergency_hold_ticks,
             qpos_writes: self.world.qpos_write_count(),
+            setup_qpos_writes: self.world.setup_qpos_write_count(),
             qvel_writes: self.world.qvel_write_count(),
             stop_reason: self.safety.stop_reason().cloned(),
             passed,
@@ -694,6 +713,7 @@ impl ControlRuntime {
             control_writes,
             emergency_hold_ticks: state.emergency_hold_ticks as u64,
             qpos_writes: self.world.qpos_write_count(),
+            setup_qpos_writes: self.world.setup_qpos_write_count(),
             qvel_writes: self.world.qvel_write_count(),
             stop_reason: self.safety.stop_reason().cloned(),
         })

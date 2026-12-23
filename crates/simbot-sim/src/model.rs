@@ -73,6 +73,12 @@ pub enum WorldError {
         /// Actuator name.
         name: String,
     },
+    /// Cube scrambling was requested after the world had stepped.
+    #[error("cube scramble must happen before stepping (sequence={0})")]
+    ScrambleAfterStepping(u64),
+    /// Cube scramble setup could not be applied.
+    #[error("failed to apply cube scramble: {0}")]
+    Scramble(String),
 }
 
 /// Cube topology discovered from a loaded MuJoCo model.
@@ -156,6 +162,7 @@ pub struct World {
     rng: DeterministicRng,
     sequence: u64,
     control_writes: u64,
+    setup_qpos_writes: u64,
     qpos_writes: u64,
     qvel_writes: u64,
 }
@@ -207,6 +214,7 @@ impl World {
             rng: DeterministicRng::new(seed),
             sequence: 0,
             control_writes: 0,
+            setup_qpos_writes: 0,
             qpos_writes: 0,
             qvel_writes: 0,
         })
@@ -242,11 +250,17 @@ impl World {
         self.control_writes
     }
 
-    /// Number of direct generalized-position writes (always zero in runtime
-    /// control). `World` exposes no mutable `qpos` API, so this is a static
-    /// API-audit field rather than live write instrumentation.
+    /// Number of direct generalized-position writes during runtime control
+    /// (always zero). Setup-only scramble writes are counted separately by
+    /// [`Self::setup_qpos_write_count`].
     pub fn qpos_write_count(&self) -> u64 {
         self.qpos_writes
+    }
+
+    /// Number of direct generalized-position writes used for one-time scene
+    /// setup before the first step. These are not runtime-control writes.
+    pub fn setup_qpos_write_count(&self) -> u64 {
+        self.setup_qpos_writes
     }
 
     /// Number of direct generalized-velocity writes (always zero in runtime
@@ -310,6 +324,62 @@ impl World {
         }
         self.sequence = 0;
         self.rng = DeterministicRng::new(self.seed);
+    }
+
+    /// Apply a deterministic legal scramble before the first physics step.
+    ///
+    /// The cube stays at its home position and orientation. Only the 26
+    /// cubelet joint positions are initialized, which is counted separately
+    /// from runtime-control `qpos` writes.
+    pub(crate) fn scramble_cube_for_setup(
+        &mut self,
+        seed: u64,
+    ) -> Result<crate::scramble::CubeScramble, WorldError> {
+        if self.sequence != 0 {
+            return Err(WorldError::ScrambleAfterStepping(self.sequence));
+        }
+        let scrambled = crate::scramble::scramble_joint_targets(
+            &self.model,
+            &self.cube.cubelet_bodies,
+            seed,
+            crate::scramble::DEFAULT_SCRAMBLE_MOVES,
+        )
+        .map_err(|error| WorldError::Scramble(error.to_string()))?;
+        self.apply_scrambled_cube(scrambled)
+    }
+
+    fn apply_scrambled_cube(
+        &mut self,
+        scrambled: crate::scramble::ScrambledCube,
+    ) -> Result<crate::scramble::CubeScramble, WorldError> {
+        for (joint, values) in &scrambled.joints {
+            self.data
+                .set_joint_qpos_for_setup(&self.model, *joint, values)
+                .map_err(WorldError::Scramble)?;
+        }
+        self.data.forward(&self.model);
+        self.setup_qpos_writes = self
+            .setup_qpos_writes
+            .saturating_add(scrambled.joints.len() as u64);
+        Ok(scrambled.scramble)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn apply_scramble_moves_for_test(
+        &mut self,
+        moves: &[simbot_core::deepseek::protocol::CubeMove],
+    ) -> Result<(), WorldError> {
+        if self.sequence != 0 {
+            return Err(WorldError::ScrambleAfterStepping(self.sequence));
+        }
+        let scrambled = crate::scramble::joint_targets_for_moves(
+            &self.model,
+            &self.cube.cubelet_bodies,
+            moves,
+        )
+        .map_err(|error| WorldError::Scramble(error.to_string()))?;
+        self.apply_scrambled_cube(scrambled)?;
+        Ok(())
     }
 
     /// Home configuration from the `home` keyframe, when present.
@@ -1894,4 +1964,42 @@ fn aabb_center(aabb: &[f64; 6]) -> [f64; 3] {
 
 fn aabb_half(aabb: &[f64; 6]) -> [f64; 3] {
     [aabb[3], aabb[4], aabb[5]]
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::{Path, PathBuf};
+
+    use simbot_core::deepseek::protocol::{CubeMove, Face};
+
+    use super::*;
+    use crate::oracle::extract_facelets;
+
+    fn robot_scene() -> PathBuf {
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../..")
+            .canonicalize()
+            .expect("workspace root")
+            .join("assets/robots/simbot/scene.xml")
+    }
+
+    #[test]
+    fn one_clockwise_u_move_matches_standard_facelet_mapping() {
+        let mut world = World::load_scene(robot_scene(), 1).expect("world");
+        world
+            .apply_scramble_moves_for_test(&[
+                CubeMove::new(Face::U, 1).expect("U move")
+            ])
+            .expect("apply U move");
+        let rows = extract_facelets(&world).expect("oracle").to_rows();
+        let expected = [
+            [['W'; 3]; 3],
+            [['B', 'B', 'B'], ['R', 'R', 'R'], ['R', 'R', 'R']],
+            [['R', 'R', 'R'], ['G', 'G', 'G'], ['G', 'G', 'G']],
+            [['Y'; 3]; 3],
+            [['G', 'G', 'G'], ['O', 'O', 'O'], ['O', 'O', 'O']],
+            [['O', 'O', 'O'], ['B', 'B', 'B'], ['B', 'B', 'B']],
+        ];
+        assert_eq!(rows, expected);
+    }
 }
