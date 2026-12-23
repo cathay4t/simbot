@@ -22,6 +22,7 @@ path = "src/main.rs"
 [dependencies]
 clap.workspace = true
 png.workspace = true
+serde.workspace = true
 serde_json.workspace = true
 simbot-core = { path = "../simbot-core" }
 simbot-sim = { path = "../simbot-sim" }

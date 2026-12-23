@@ -394,6 +394,13 @@ impl SkillManager {
         self.active.as_ref().map(|active| active.goal.id)
     }
 
+    /// Kind and phase of the active skill, if any.
+    pub fn active_skill(&self) -> Option<(SkillKind, SkillPhase)> {
+        self.active
+            .as_ref()
+            .map(|active| (active.goal.skill, active.phase))
+    }
+
     /// Number of goals waiting behind the active goal.
     pub fn queued_goals(&self) -> usize {
         self.queue.len()

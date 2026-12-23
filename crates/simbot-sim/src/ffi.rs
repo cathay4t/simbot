@@ -1145,6 +1145,13 @@ pub struct MujocoData {
     model_raw: *const mjModel,
 }
 
+// SAFETY: `MujocoData` has unique ownership of its `mjData` allocation and
+// exposes no aliases. MuJoCo does not require `mjData` to stay on its creating
+// thread; moving unique ownership between threads is sound as long as no two
+// threads access the same buffer concurrently (enforced by `&mut self`/single
+// owner). `MujocoData` is intentionally not `Sync`.
+unsafe impl Send for MujocoData {}
+
 impl fmt::Debug for MujocoData {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter

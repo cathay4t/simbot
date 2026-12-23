@@ -2,6 +2,7 @@
 
 pub mod capture;
 pub mod cli;
+pub mod daemon;
 pub mod doctor;
 pub mod logging;
 pub mod observe;
@@ -48,6 +49,23 @@ pub fn run(cli: Cli) -> ExitCode {
             validation_retries,
             scramble,
         ),
+        Commands::Up { headless } => {
+            run_up(&cli.config_dir, cli.runtime_dir.as_deref(), headless)
+        }
+        Commands::Down => run_down(cli.runtime_dir.as_deref()),
+        Commands::Pick {
+            hand,
+            lift_height_m,
+            timeout_s,
+        } => run_pick(
+            cli.runtime_dir.as_deref(),
+            hand.arm_side(),
+            lift_height_m,
+            timeout_s,
+        ),
+        Commands::Daemon { headless } => {
+            run_daemon(&cli.config_dir, cli.runtime_dir.as_deref(), headless)
+        }
         Commands::Run {
             mode,
             max_ticks,
@@ -118,6 +136,115 @@ fn run_sim_check(config_dir: &Path, seconds: f64) -> ExitCode {
         }
         Err(error) => {
             eprintln!("simbot sim-check failed: {error}");
+            ExitCode::from(EXIT_FAILURE)
+        }
+    }
+}
+
+fn run_up(
+    config_dir: &Path,
+    runtime_dir: Option<&Path>,
+    headless: bool,
+) -> ExitCode {
+    let runtime_dir = match daemon::resolve_runtime_dir(runtime_dir) {
+        Ok(path) => path,
+        Err(error) => {
+            eprintln!("simbot up failed: {error}");
+            return ExitCode::from(EXIT_FAILURE);
+        }
+    };
+    match daemon::run_up(config_dir, &runtime_dir, headless) {
+        Ok(report) => {
+            print!("{}", report.render());
+            if report.passed {
+                ExitCode::from(EXIT_OK)
+            } else {
+                ExitCode::from(EXIT_FAILURE)
+            }
+        }
+        Err(error) => {
+            eprintln!("simbot up failed: {error}");
+            ExitCode::from(EXIT_FAILURE)
+        }
+    }
+}
+
+fn run_down(runtime_dir: Option<&Path>) -> ExitCode {
+    let runtime_dir = match daemon::resolve_runtime_dir(runtime_dir) {
+        Ok(path) => path,
+        Err(error) => {
+            eprintln!("simbot down failed: {error}");
+            return ExitCode::from(EXIT_FAILURE);
+        }
+    };
+    match daemon::run_down(&runtime_dir) {
+        Ok(report) => {
+            print!("{}", report.render());
+            if report.passed {
+                ExitCode::from(EXIT_OK)
+            } else {
+                ExitCode::from(EXIT_FAILURE)
+            }
+        }
+        Err(error) => {
+            eprintln!("simbot down failed: {error}");
+            ExitCode::from(EXIT_FAILURE)
+        }
+    }
+}
+
+fn run_pick(
+    runtime_dir: Option<&Path>,
+    hand: simbot_core::contracts::ArmSide,
+    lift_height_m: f64,
+    timeout_s: f64,
+) -> ExitCode {
+    let runtime_dir = match daemon::resolve_runtime_dir(runtime_dir) {
+        Ok(path) => path,
+        Err(error) => {
+            eprintln!("simbot pick failed: {error}");
+            return ExitCode::from(EXIT_FAILURE);
+        }
+    };
+    match daemon::run_pick(&runtime_dir, hand, lift_height_m, timeout_s) {
+        Ok(report) => {
+            print!("{}", report.render());
+            if report.passed {
+                ExitCode::from(EXIT_OK)
+            } else {
+                ExitCode::from(EXIT_FAILURE)
+            }
+        }
+        Err(error) => {
+            eprintln!("simbot pick failed: {error}");
+            ExitCode::from(EXIT_FAILURE)
+        }
+    }
+}
+
+fn run_daemon(
+    config_dir: &Path,
+    runtime_dir: Option<&Path>,
+    headless: bool,
+) -> ExitCode {
+    let runtime_dir = match daemon::resolve_runtime_dir(runtime_dir) {
+        Ok(path) => path,
+        Err(error) => {
+            eprintln!("simbot daemon failed: {error}");
+            return ExitCode::from(EXIT_FAILURE);
+        }
+    };
+    match daemon::run_daemon_foreground(config_dir, &runtime_dir, headless) {
+        Ok(report) => {
+            print!("{}", report.render());
+            if report.passed {
+                ExitCode::from(EXIT_OK)
+            } else {
+                ExitCode::from(EXIT_FAILURE)
+            }
+        }
+        Err(error) => {
+            eprintln!("simbot daemon failed: {error}");
             ExitCode::from(EXIT_FAILURE)
         }
     }

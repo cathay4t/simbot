@@ -1,12 +1,18 @@
 //! Single-owner 50 Hz control loop, safety write path, and run telemetry.
 
-use std::time::{Duration, Instant};
+use std::{
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::{Duration, Instant},
+};
 
 use simbot_core::{
     config::{ConfigBundle, ControlConfig, SafetyConfig, SimulationConfig},
     contracts::{
         ArmSide, EndEffectorPose, HandSynergy, PolicyAction, PolicyObservation,
-        SkillGoal, SkillKind, SkillParams, SkillStatus, StopReason,
+        SkillGoal, SkillKind, SkillParams, SkillPhase, SkillStatus, StopReason,
     },
     control::{
         ControlConsumer, ControlEvent, ControlHandle, ControlResetGuard,
@@ -15,7 +21,7 @@ use simbot_core::{
     safety::{PlantActuator, PlantLimits, SafetyFault, SafetyLayer},
     skill::{SkillError, SkillEvent, SkillFailure, SkillManager},
     state_hash::state_hash_hex,
-    telemetry::{TickMode, TickScheduler, TickTelemetry},
+    telemetry::{ScheduledTick, TickMode, TickScheduler, TickTelemetry},
 };
 use thiserror::Error;
 
@@ -24,6 +30,7 @@ use crate::{
     model::{World, WorldError},
     policy::ScriptedPolicy,
     state::StateSnapshot,
+    viewer::{SnapshotSlot, ViewerControl},
 };
 
 /// Runtime initialization or control-loop failure.
@@ -141,6 +148,126 @@ pub struct ControlRunReport {
     pub stop_reason: Option<StopReason>,
     /// Overall M4 run acceptance flag.
     pub passed: bool,
+}
+
+/// Runtime state shared with a background daemon's IPC/status layer.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct ControlDaemonStatus {
+    /// Executed control ticks since the daemon started.
+    pub ticks: u64,
+    /// Physics sequence after the last executed tick.
+    pub sequence: u64,
+    /// Simulation time in seconds after the last executed tick.
+    pub sim_time_s: f64,
+    /// True while the desktop viewer has paused stepping.
+    pub paused: bool,
+    /// True while a safety fault or stop is latched.
+    pub faulted: bool,
+    /// Active skill goal id, when any.
+    pub active_goal_id: Option<u64>,
+    /// Active skill kind, when any.
+    pub active_skill: Option<SkillKind>,
+    /// Active skill phase, when any.
+    pub active_phase: Option<SkillPhase>,
+    /// Number of queued skill goals behind the active goal.
+    pub queued_goals: usize,
+    /// Measured cube center position (m).
+    pub cube_position_m: [f64; 3],
+    /// Measured cube linear speed (m/s).
+    pub cube_speed_m_s: f64,
+    /// Active hand/cube contacts at the last tick boundary.
+    pub hand_cube_contacts: usize,
+    /// Maximum contact force at the last tick boundary (N).
+    pub max_contact_force_n: f64,
+    /// Maximum contact penetration at the last tick boundary (m).
+    pub max_penetration_m: f64,
+    /// Latched safety faults.
+    pub safety_faults: Vec<SafetyFault>,
+    /// Latched stop reason, when present.
+    pub stop_reason: Option<StopReason>,
+    /// All physical values were finite at the last tick boundary.
+    pub all_finite: bool,
+}
+
+/// Optional viewer publication/control settings for a daemon run.
+pub struct ControlDaemonViewer {
+    /// Non-blocking latest-wins snapshot slot consumed by the viewer.
+    pub slot: SnapshotSlot,
+    /// Shared pause/step/friction control owned by the viewer UI.
+    pub control: Arc<ViewerControl>,
+    /// Dedicated immutable model copy matching the physics model layout.
+    pub render_model: Arc<MujocoModel>,
+    /// Target snapshot publishing rate in hertz.
+    pub target_fps: u32,
+}
+
+impl std::fmt::Debug for ControlDaemonViewer {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("ControlDaemonViewer")
+            .field("slot", &self.slot)
+            .field("control", &self.control)
+            .field("target_fps", &self.target_fps)
+            .finish_non_exhaustive()
+    }
+}
+
+/// Options for a continuous background control loop.
+#[derive(Debug)]
+pub struct ControlDaemonOptions {
+    /// Timing mode. Daemons use paced 50 Hz; tests may use headless speed.
+    pub mode: TickMode,
+    /// Setting this flag requests a graceful loop exit.
+    pub shutdown: Arc<AtomicBool>,
+    /// Status shared with the daemon IPC/status layer.
+    pub status: Arc<Mutex<ControlDaemonStatus>>,
+    /// Optional desktop viewer publication settings.
+    pub viewer: Option<ControlDaemonViewer>,
+}
+
+/// Measured summary of one daemon control-loop run.
+#[derive(Debug, Clone)]
+pub struct ControlDaemonReport {
+    /// Executed control ticks.
+    pub ticks: u64,
+    /// Simulation time after the run (s).
+    pub sim_time_s: f64,
+    /// Physics sequence after the run.
+    pub final_sequence: u64,
+    /// Stable SHA-256 hex digest of the final physical state.
+    pub final_state_hash: String,
+    /// Final cube center position (m).
+    pub final_cube_position_m: [f64; 3],
+    /// Maximum contact force observed at tick boundaries (N).
+    pub max_contact_force_n: f64,
+    /// Maximum penetration observed at tick boundaries (m).
+    pub max_penetration_m: f64,
+    /// Safety faults (unique, including latched faults).
+    pub safety_faults: Vec<SafetyFault>,
+    /// Number of goals that reached `Done`.
+    pub completed_goals: usize,
+    /// Number of goals that reached `Failed`.
+    pub failed_goals: usize,
+    /// Number of goals that were rejected.
+    pub rejected_goals: usize,
+    /// All physical values at the final boundary are finite.
+    pub all_finite: bool,
+    /// Structural no-cheat audit passed.
+    pub runtime_audit_passed: bool,
+    /// Cube actuators discovered in the model (must be zero).
+    pub cube_actuators: usize,
+    /// Passive-environment actuators discovered in the model (must be zero).
+    pub environment_actuators: usize,
+    /// Low-level control vector writes (one per executed tick).
+    pub control_writes: u64,
+    /// Extra safety-authority ticks executed to hold after post-step faults.
+    pub emergency_hold_ticks: u64,
+    /// Static `qpos` API-audit result (must be zero; no writer is exposed).
+    pub qpos_writes: u64,
+    /// Static `qvel` API-audit result (must be zero; no writer is exposed).
+    pub qvel_writes: u64,
+    /// Latched stop reason, when present.
+    pub stop_reason: Option<StopReason>,
 }
 
 /// One MuJoCo world plus all M4 control components on a single owning thread.
@@ -317,28 +444,20 @@ impl ControlRuntime {
         let mut scheduler = TickScheduler::new(options.mode, period_ns);
         let run_start = Instant::now();
         let control_writes_before = self.world.control_write_count();
-        let mut all_finite = true;
-        let mut max_contact_force_n = 0.0_f64;
-        let mut max_contact_pair: Option<(String, String)> = None;
-        let mut max_penetration_m = 0.0_f64;
+        let mut state = RunAccumulator::new(self.world.snapshot());
         let mut skill_events = Vec::new();
-        let mut reported_faults: Vec<SafetyFault> = Vec::new();
-        let mut failed_goals = 0usize;
-        let mut rejected_goals = 0usize;
         let mut idle_ticks = 0usize;
-        let mut final_snapshot = self.world.snapshot();
         let mut executed_ticks = 0usize;
         let mut emergency_hold_pending = false;
-        let mut emergency_hold_ticks = 0usize;
 
         while executed_ticks < options.max_ticks || emergency_hold_pending {
             let tick_index = executed_ticks;
             executed_ticks += 1;
             let latched_at_tick_start = self.safety.is_latched();
             let emergency_tick = emergency_hold_pending;
-            emergency_hold_pending = false;
             if emergency_tick {
-                emergency_hold_ticks += 1;
+                state.emergency_hold_ticks =
+                    state.emergency_hold_ticks.saturating_add(1);
             }
             let now_ns =
                 run_start.elapsed().as_nanos().min(u128::from(u64::MAX)) as u64;
@@ -347,155 +466,18 @@ impl ControlRuntime {
             if wait_ns > 0 {
                 std::thread::sleep(Duration::from_nanos(wait_ns));
             }
-            let tick_start = Instant::now();
             let logical_ms =
                 (reservation.slot as f64 * self.control_dt_s * 1000.0).round()
                     as u64;
-
-            let snapshot_captured_at = Instant::now();
-            let snapshot = self.world.snapshot();
-            all_finite &= snapshot.finite;
-            max_contact_force_n =
-                max_contact_force_n.max(snapshot.max_contact_force_n);
-            update_contact_pair(
-                &snapshot,
-                &mut max_contact_force_n,
-                &mut max_contact_pair,
-            );
-            max_penetration_m =
-                max_penetration_m.max(snapshot.max_penetration_m);
-
-            if let Some(reason) = self.consumer.stop_reason() {
-                self.safety.request_stop(reason.clone());
-                self.skill_manager.request_stop(
-                    format!("handle stop: {reason:?}"),
-                    logical_ms,
-                );
-            }
-            self.skill_manager
-                .set_robot_faulted(self.safety.is_latched());
-            if let Some(goal) = self.consumer.take_goal() {
-                // Rejections are emitted into the SkillManager event stream
-                // and drained below on the same tick.
-                let _ = self.skill_manager.submit(goal, logical_ms, &snapshot);
-            }
-            self.update_motion_block(&snapshot, logical_ms);
-
-            let mut tick_events = self.skill_manager.drain_events();
-            let skill_step = self.skill_manager.step(logical_ms, &snapshot);
-            tick_events.extend(skill_step.events);
-
-            for event in &tick_events {
-                match event.status {
-                    SkillStatus::Done => {}
-                    SkillStatus::Failed => failed_goals += 1,
-                    SkillStatus::Rejected => rejected_goals += 1,
-                    SkillStatus::Accepted | SkillStatus::Running => {}
-                }
-                if let Some(SkillFailure::Stalled { stalled_ms }) =
-                    &event.failure
-                {
-                    self.safety.report_skill_stall(event.goal_id, *stalled_ms);
-                }
-                self.consumer
-                    .publish_event(ControlEvent::Skill(event.clone()));
-            }
-            skill_events.extend(tick_events);
-
-            let command = if let Some(command) = skill_step.command {
-                self.idle_hand_targets = command.target_hand;
-                command
-            } else {
-                self.policy.hold_pose_command(
-                    reservation.slot,
-                    0,
-                    self.idle_hand_targets,
-                )
-            };
-            let observation = PolicyObservation {
-                snapshot: snapshot.clone(),
-                command,
-                last_action: self.last_action.clone(),
-                dt_s: self.control_dt_s,
-                first_tick: tick_index == 0,
-            };
-            let policy_action = match self.policy.infer(&observation) {
-                Ok(action) => Some(action),
-                Err(error) => {
-                    self.safety.latch_fault(SafetyFault::PolicyError(
-                        error.to_string(),
-                    ));
-                    None
-                }
-            };
-            let decision = self.safety.evaluate(
-                &snapshot,
-                policy_action.as_ref(),
-                snapshot_captured_at.elapsed().as_secs_f64() * 1000.0,
-                self.control_dt_s,
-                &self.home_controls,
-                &self.plant,
-            );
-            self.record_safety_faults(&decision.faults, &mut reported_faults);
-            if decision.safe_hold && !tick_events_has_stop(&skill_events) {
-                let reason = if let Some(stop) = &decision.stop_reason {
-                    format!("safety stop: {stop:?}")
-                } else {
-                    format!("safety hold: {:?}", decision.faults)
-                };
-                self.skill_manager.request_stop(reason, logical_ms);
-            }
-
-            self.world.write_controls(&decision.controls)?;
-            self.world.step_n(self.physics_substeps);
-            final_snapshot = self.world.snapshot();
-            all_finite &= final_snapshot.finite;
-            max_contact_force_n =
-                max_contact_force_n.max(final_snapshot.max_contact_force_n);
-            update_contact_pair(
-                &final_snapshot,
-                &mut max_contact_force_n,
-                &mut max_contact_pair,
-            );
-            max_penetration_m =
-                max_penetration_m.max(final_snapshot.max_penetration_m);
-
-            let post_faults =
-                self.safety.inspect_state(&final_snapshot, 0.0, &self.plant);
-            let reported_before = reported_faults.len();
-            self.record_safety_faults(&post_faults, &mut reported_faults);
-            for fault in &post_faults {
-                self.safety.latch_fault(fault.clone());
-            }
-            let new_post_fault = reported_faults.len() > reported_before;
-            if new_post_fault && !decision.safe_hold {
-                let reason =
-                    format!("post-step safety hold: {:?}", post_faults);
-                self.skill_manager.request_stop(reason, logical_ms);
-                emergency_hold_pending = true;
-            }
-
-            let applied_action = PolicyAction {
-                controls: decision.controls.clone(),
-                desired_joint_positions_rad: policy_action
-                    .as_ref()
-                    .map(|action| action.desired_joint_positions_rad.clone())
-                    .unwrap_or_else(|| decision.controls.clone()),
-                estimated_torques_nm: policy_action
-                    .as_ref()
-                    .map(|action| action.estimated_torques_nm.clone())
-                    .unwrap_or_else(|| vec![0.0; decision.controls.len()]),
-            };
-            self.last_action = Some(applied_action);
-
-            let work_ns =
-                tick_start.elapsed().as_nanos().min(u128::from(u64::MAX))
-                    as u64;
-            scheduler.finish(reservation, work_ns);
+            let outcome =
+                self.run_tick(tick_index, reservation, logical_ms, &mut state)?;
+            scheduler.finish(reservation, outcome.work_ns);
+            skill_events.extend(outcome.events);
+            emergency_hold_pending = outcome.new_emergency_hold;
 
             if latched_at_tick_start
                 || emergency_tick
-                || (decision.safe_hold && self.safety.is_latched())
+                || (outcome.decision_safe_hold && self.safety.is_latched())
             {
                 break;
             }
@@ -528,14 +510,15 @@ impl ControlRuntime {
             .iter()
             .filter(|id| completed_done_ids.contains(id))
             .count();
-        let final_hash = state_hash_hex(&final_snapshot);
+        let final_snapshot = &state.final_snapshot;
+        let final_hash = state_hash_hex(final_snapshot);
         let control_writes = self
             .world
             .control_write_count()
             .saturating_sub(control_writes_before);
-        let security_passed = all_finite
+        let security_passed = state.all_finite
             && audit.passes_runtime_contract()
-            && reported_faults.is_empty()
+            && state.reported_faults.is_empty()
             && self.world.qpos_write_count() == 0
             && self.world.qvel_write_count() == 0
             && control_writes == telemetry.tick_count() as u64;
@@ -544,7 +527,7 @@ impl ControlRuntime {
             || required_ids.is_empty()
             || completed_done_count == required_ids.len();
         let skill_failures_ok =
-            stopped || (failed_goals == 0 && rejected_goals == 0);
+            stopped || (state.failed_goals == 0 && state.rejected_goals == 0);
         let passed = security_passed && goals_passed && skill_failures_ok;
 
         Ok(ControlRunReport {
@@ -555,24 +538,308 @@ impl ControlRuntime {
             telemetry,
             final_state_hash: final_hash,
             final_cube_position_m: final_snapshot.cube.position_m,
-            max_contact_force_n,
-            max_contact_pair,
-            max_penetration_m,
-            safety_faults: reported_faults,
+            max_contact_force_n: state.max_contact_force_n,
+            max_contact_pair: state.max_contact_pair.clone(),
+            max_penetration_m: state.max_penetration_m,
+            safety_faults: state.reported_faults.clone(),
             skill_events,
             completed_goals: completed_done_count,
-            failed_goals,
-            rejected_goals,
-            all_finite,
+            failed_goals: state.failed_goals,
+            rejected_goals: state.rejected_goals,
+            all_finite: state.all_finite,
             runtime_audit_passed: audit.passes_runtime_contract(),
             cube_actuators: audit.cube_actuators,
             environment_actuators: audit.environment_actuators,
             control_writes,
-            emergency_hold_ticks,
+            emergency_hold_ticks: state.emergency_hold_ticks,
             qpos_writes: self.world.qpos_write_count(),
             qvel_writes: self.world.qvel_write_count(),
             stop_reason: self.safety.stop_reason().cloned(),
             passed,
+        })
+    }
+
+    /// Run the control loop continuously until `shutdown` is requested.
+    ///
+    /// This is the background-robot entry point used by `simbot up`: goals
+    /// arrive through the runtime's [`ControlHandle`], skill/safety events are
+    /// published back through the same handle, and optional viewer snapshots
+    /// are published through a non-blocking latest-wins slot. Unlike a bounded
+    /// run, a latched safety fault keeps ticking in safe hold instead of
+    /// returning; `shutdown` is the only normal exit.
+    pub fn run_daemon(
+        &mut self,
+        options: ControlDaemonOptions,
+    ) -> Result<ControlDaemonReport, ControlRuntimeError> {
+        let period_ns = duration_ns(self.control_dt_s);
+        let mut scheduler = TickScheduler::new(options.mode, period_ns);
+        let run_start = Instant::now();
+        let control_writes_before = self.world.control_write_count();
+        let mut state = RunAccumulator::new(self.world.snapshot());
+        let mut executed_ticks = 0u64;
+        let mut emergency_hold_pending = false;
+        let publish_every = options
+            .viewer
+            .as_ref()
+            .map(|viewer| {
+                let control_hz = 1.0 / self.control_dt_s;
+                let fps = f64::from(viewer.target_fps.max(1));
+                ((control_hz / fps).round() as u64).max(1)
+            })
+            .unwrap_or(1);
+        let mut next_publish_tick = 1u64;
+
+        while !options.shutdown.load(Ordering::Relaxed) {
+            let now_ns =
+                run_start.elapsed().as_nanos().min(u128::from(u64::MAX)) as u64;
+            let reservation = scheduler.reserve(now_ns);
+            let wait_ns = scheduler.wait_ns(&reservation, now_ns);
+            if wait_ns > 0 {
+                std::thread::sleep(Duration::from_nanos(wait_ns));
+            }
+            if options.shutdown.load(Ordering::Relaxed) {
+                break;
+            }
+            let logical_ms =
+                (reservation.slot as f64 * self.control_dt_s * 1000.0).round()
+                    as u64;
+
+            let mut paused = false;
+            let mut step_requested = false;
+            if let Some(viewer) = &options.viewer {
+                for (geom, friction) in viewer.control.take_friction_edits() {
+                    let _ = self.world.set_geom_friction(geom, friction);
+                }
+                paused = viewer.control.paused();
+                step_requested = paused && viewer.control.take_step_request();
+            }
+            if paused && !step_requested {
+                update_daemon_status(
+                    &options.status,
+                    &self.skill_manager,
+                    &self.safety,
+                    &state,
+                    executed_ticks,
+                    true,
+                );
+                continue;
+            }
+
+            let emergency_tick = emergency_hold_pending;
+            if emergency_tick {
+                state.emergency_hold_ticks =
+                    state.emergency_hold_ticks.saturating_add(1);
+            }
+            let outcome = self.run_tick(
+                executed_ticks as usize,
+                reservation,
+                logical_ms,
+                &mut state,
+            )?;
+            executed_ticks = executed_ticks.saturating_add(1);
+            emergency_hold_pending = outcome.new_emergency_hold;
+
+            if let Some(viewer) = &options.viewer
+                && executed_ticks >= next_publish_tick
+            {
+                let snapshot = self.world.render_snapshot_with_model(
+                    Arc::clone(&viewer.render_model),
+                )?;
+                let _ = viewer.slot.publish_try(snapshot);
+                next_publish_tick =
+                    executed_ticks.saturating_add(publish_every);
+            }
+
+            update_daemon_status(
+                &options.status,
+                &self.skill_manager,
+                &self.safety,
+                &state,
+                executed_ticks,
+                false,
+            );
+        }
+
+        update_daemon_status(
+            &options.status,
+            &self.skill_manager,
+            &self.safety,
+            &state,
+            executed_ticks,
+            false,
+        );
+        let final_snapshot = &state.final_snapshot;
+        let audit = self.world.audit_runtime_scene();
+        let final_hash = state_hash_hex(final_snapshot);
+        let control_writes = self
+            .world
+            .control_write_count()
+            .saturating_sub(control_writes_before);
+        Ok(ControlDaemonReport {
+            ticks: executed_ticks,
+            sim_time_s: final_snapshot.sim_time,
+            final_sequence: final_snapshot.sequence,
+            final_state_hash: final_hash,
+            final_cube_position_m: final_snapshot.cube.position_m,
+            max_contact_force_n: state.max_contact_force_n,
+            max_penetration_m: state.max_penetration_m,
+            safety_faults: state.reported_faults.clone(),
+            completed_goals: state.completed_goals,
+            failed_goals: state.failed_goals,
+            rejected_goals: state.rejected_goals,
+            all_finite: state.all_finite,
+            runtime_audit_passed: audit.passes_runtime_contract(),
+            cube_actuators: audit.cube_actuators,
+            environment_actuators: audit.environment_actuators,
+            control_writes,
+            emergency_hold_ticks: state.emergency_hold_ticks as u64,
+            qpos_writes: self.world.qpos_write_count(),
+            qvel_writes: self.world.qvel_write_count(),
+            stop_reason: self.safety.stop_reason().cloned(),
+        })
+    }
+
+    fn run_tick(
+        &mut self,
+        tick_index: usize,
+        reservation: ScheduledTick,
+        logical_ms: u64,
+        state: &mut RunAccumulator,
+    ) -> Result<TickOutcome, ControlRuntimeError> {
+        let tick_start = Instant::now();
+        let snapshot_captured_at = Instant::now();
+        let snapshot = self.world.snapshot();
+        state.observe(&snapshot);
+
+        if let Some(reason) = self.consumer.stop_reason() {
+            self.safety.request_stop(reason.clone());
+            self.skill_manager
+                .request_stop(format!("handle stop: {reason:?}"), logical_ms);
+        }
+        self.skill_manager
+            .set_robot_faulted(self.safety.is_latched());
+        if let Some(goal) = self.consumer.take_goal() {
+            // Rejections are emitted into the SkillManager event stream
+            // and drained below on the same tick.
+            let _ = self.skill_manager.submit(goal, logical_ms, &snapshot);
+        }
+        self.update_motion_block(&snapshot, logical_ms);
+
+        let mut tick_events = self.skill_manager.drain_events();
+        let skill_step = self.skill_manager.step(logical_ms, &snapshot);
+        tick_events.extend(skill_step.events);
+
+        for event in &tick_events {
+            match event.status {
+                SkillStatus::Done => {
+                    state.completed_goals =
+                        state.completed_goals.saturating_add(1);
+                }
+                SkillStatus::Failed => {
+                    state.failed_goals = state.failed_goals.saturating_add(1);
+                }
+                SkillStatus::Rejected => {
+                    state.rejected_goals =
+                        state.rejected_goals.saturating_add(1);
+                }
+                SkillStatus::Accepted | SkillStatus::Running => {}
+            }
+            if let Some(SkillFailure::Stalled { stalled_ms }) = &event.failure {
+                self.safety.report_skill_stall(event.goal_id, *stalled_ms);
+            }
+            self.consumer
+                .publish_event(ControlEvent::Skill(event.clone()));
+        }
+        if let Some(last) = tick_events.last() {
+            state.last_event_was_stop = last.status == SkillStatus::Failed
+                && matches!(last.failure, Some(SkillFailure::Stopped(_)));
+        }
+
+        let command = if let Some(command) = skill_step.command {
+            self.idle_hand_targets = command.target_hand;
+            command
+        } else {
+            self.policy.hold_pose_command(
+                reservation.slot,
+                0,
+                self.idle_hand_targets,
+            )
+        };
+        let observation = PolicyObservation {
+            snapshot: snapshot.clone(),
+            command,
+            last_action: self.last_action.clone(),
+            dt_s: self.control_dt_s,
+            first_tick: tick_index == 0,
+        };
+        let policy_action = match self.policy.infer(&observation) {
+            Ok(action) => Some(action),
+            Err(error) => {
+                self.safety
+                    .latch_fault(SafetyFault::PolicyError(error.to_string()));
+                None
+            }
+        };
+        let decision = self.safety.evaluate(
+            &snapshot,
+            policy_action.as_ref(),
+            snapshot_captured_at.elapsed().as_secs_f64() * 1000.0,
+            self.control_dt_s,
+            &self.home_controls,
+            &self.plant,
+        );
+        self.record_safety_faults(&decision.faults, &mut state.reported_faults);
+        if decision.safe_hold && !state.last_event_was_stop {
+            let reason = if let Some(stop) = &decision.stop_reason {
+                format!("safety stop: {stop:?}")
+            } else {
+                format!("safety hold: {:?}", decision.faults)
+            };
+            self.skill_manager.request_stop(reason, logical_ms);
+        }
+
+        self.world.write_controls(&decision.controls)?;
+        self.world.step_n(self.physics_substeps);
+        let final_snapshot = self.world.snapshot();
+        state.observe(&final_snapshot);
+        state.final_snapshot = final_snapshot;
+
+        let post_faults =
+            self.safety
+                .inspect_state(&state.final_snapshot, 0.0, &self.plant);
+        let reported_before = state.reported_faults.len();
+        self.record_safety_faults(&post_faults, &mut state.reported_faults);
+        for fault in &post_faults {
+            self.safety.latch_fault(fault.clone());
+        }
+        let new_post_fault = state.reported_faults.len() > reported_before;
+        let mut new_emergency_hold = false;
+        if new_post_fault && !decision.safe_hold {
+            let reason = format!("post-step safety hold: {:?}", post_faults);
+            self.skill_manager.request_stop(reason, logical_ms);
+            new_emergency_hold = true;
+        }
+
+        let applied_action = PolicyAction {
+            controls: decision.controls.clone(),
+            desired_joint_positions_rad: policy_action
+                .as_ref()
+                .map(|action| action.desired_joint_positions_rad.clone())
+                .unwrap_or_else(|| decision.controls.clone()),
+            estimated_torques_nm: policy_action
+                .as_ref()
+                .map(|action| action.estimated_torques_nm.clone())
+                .unwrap_or_else(|| vec![0.0; decision.controls.len()]),
+        };
+        self.last_action = Some(applied_action);
+
+        let work_ns =
+            tick_start.elapsed().as_nanos().min(u128::from(u64::MAX)) as u64;
+        Ok(TickOutcome {
+            events: tick_events,
+            work_ns,
+            decision_safe_hold: decision.safe_hold,
+            new_emergency_hold,
         })
     }
 
@@ -609,6 +876,99 @@ impl ControlRuntime {
     }
 }
 
+struct RunAccumulator {
+    all_finite: bool,
+    max_contact_force_n: f64,
+    max_contact_pair: Option<(String, String)>,
+    max_penetration_m: f64,
+    reported_faults: Vec<SafetyFault>,
+    completed_goals: usize,
+    failed_goals: usize,
+    rejected_goals: usize,
+    last_event_was_stop: bool,
+    final_snapshot: StateSnapshot,
+    emergency_hold_ticks: usize,
+}
+
+impl RunAccumulator {
+    fn new(initial_snapshot: StateSnapshot) -> Self {
+        Self {
+            all_finite: true,
+            max_contact_force_n: 0.0,
+            max_contact_pair: None,
+            max_penetration_m: 0.0,
+            reported_faults: Vec::new(),
+            completed_goals: 0,
+            failed_goals: 0,
+            rejected_goals: 0,
+            last_event_was_stop: false,
+            final_snapshot: initial_snapshot,
+            emergency_hold_ticks: 0,
+        }
+    }
+
+    fn observe(&mut self, snapshot: &StateSnapshot) {
+        self.all_finite &= snapshot.finite;
+        self.max_contact_force_n =
+            self.max_contact_force_n.max(snapshot.max_contact_force_n);
+        update_contact_pair(
+            snapshot,
+            &mut self.max_contact_force_n,
+            &mut self.max_contact_pair,
+        );
+        self.max_penetration_m =
+            self.max_penetration_m.max(snapshot.max_penetration_m);
+    }
+}
+
+struct TickOutcome {
+    events: Vec<SkillEvent>,
+    work_ns: u64,
+    decision_safe_hold: bool,
+    new_emergency_hold: bool,
+}
+
+fn update_daemon_status(
+    status: &Arc<Mutex<ControlDaemonStatus>>,
+    skill_manager: &SkillManager,
+    safety: &SafetyLayer,
+    state: &RunAccumulator,
+    ticks: u64,
+    paused: bool,
+) {
+    let Ok(mut guard) = status.lock() else {
+        return;
+    };
+    let snapshot = &state.final_snapshot;
+    let (active_skill, active_phase) = match skill_manager.active_skill() {
+        Some((skill, phase)) => (Some(skill), Some(phase)),
+        None => (None, None),
+    };
+    *guard = ControlDaemonStatus {
+        ticks,
+        sequence: snapshot.sequence,
+        sim_time_s: snapshot.sim_time,
+        paused,
+        faulted: safety.is_latched(),
+        active_goal_id: skill_manager.active_goal_id(),
+        active_skill,
+        active_phase,
+        queued_goals: skill_manager.queued_goals(),
+        cube_position_m: snapshot.cube.position_m,
+        cube_speed_m_s: snapshot.cube_speed_m_s(),
+        hand_cube_contacts: snapshot
+            .contacts
+            .iter()
+            .filter(|contact| contact_is_hand_cube(contact))
+            .count(),
+        max_contact_force_n: snapshot.max_contact_force_n,
+        max_penetration_m: snapshot.max_penetration_m,
+        safety_faults: safety.latched_faults().to_vec(),
+        stop_reason: safety.stop_reason().cloned(),
+        all_finite: snapshot.finite,
+    };
+}
+
 fn contact_is_hand_cube(contact: &simbot_core::state::ContactSummary) -> bool {
     let hand = |body: &Option<String>| {
         body.as_deref().is_some_and(|name| {
@@ -627,13 +987,6 @@ fn is_cube_body_name(name: &str) -> bool {
         || name.split('_').all(|token| {
             matches!(token, "pX" | "nX" | "pY" | "nY" | "pZ" | "nZ")
         })
-}
-
-fn tick_events_has_stop(events: &[SkillEvent]) -> bool {
-    events.last().is_some_and(|event| {
-        event.status == SkillStatus::Failed
-            && matches!(event.failure, Some(SkillFailure::Stopped(_)))
-    })
 }
 
 fn completed_goal_ids(events: &[SkillEvent]) -> Vec<u64> {
@@ -1236,5 +1589,292 @@ mod tests {
             .expect("run after clear");
         assert!(report.passed, "{report:#?}");
         assert_eq!(report.completed_goals, 1);
+    }
+
+    #[test]
+    fn daemon_runs_until_shutdown_and_publishes_skill_events() {
+        let config = config();
+        let runtime =
+            ControlRuntime::load(scene(), 1, &config).expect("runtime");
+        let handle = runtime.handle();
+        let status = Arc::new(Mutex::new(ControlDaemonStatus::default()));
+        let shutdown = Arc::new(AtomicBool::new(false));
+        let options = ControlDaemonOptions {
+            mode: TickMode::Headless,
+            shutdown: Arc::clone(&shutdown),
+            status: Arc::clone(&status),
+            viewer: None,
+        };
+        let thread = std::thread::spawn(move || {
+            let mut runtime = runtime;
+            runtime.run_daemon(options)
+        });
+
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while status.lock().expect("status").ticks < 1 {
+            assert!(Instant::now() < deadline, "daemon did not tick");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+
+        let goal = SkillGoal {
+            id: 77,
+            skill: SkillKind::HandOpen,
+            params: SkillParams::Hand {
+                side: ArmSide::Left,
+                synergy: HandSynergy::Open,
+            },
+            ttl_ms: 3_000,
+        };
+        handle.submit_goal(goal).expect("submit goal");
+
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let mut done = false;
+        while Instant::now() < deadline && !done {
+            while let Some(event) = handle.next_event() {
+                if let ControlEvent::Skill(event) = event
+                    && event.goal_id == 77
+                    && event.status == SkillStatus::Done
+                {
+                    done = true;
+                }
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        assert!(done, "goal did not complete through daemon");
+
+        shutdown.store(true, Ordering::Relaxed);
+        let report = thread
+            .join()
+            .expect("control thread")
+            .expect("daemon report");
+        assert!(report.ticks >= 1);
+        assert_eq!(report.completed_goals, 1);
+        assert_eq!(report.failed_goals, 0);
+        assert_eq!(report.rejected_goals, 0);
+        assert!(report.safety_faults.is_empty());
+        assert!(report.runtime_audit_passed);
+        assert_eq!(report.qpos_writes, 0);
+        assert_eq!(report.qvel_writes, 0);
+        assert_eq!(report.control_writes, report.ticks);
+    }
+
+    #[test]
+    fn daemon_pick_lifts_cube_through_control_handle() {
+        let config = config();
+        let mut runtime =
+            ControlRuntime::load(scene(), 5, &config).expect("runtime");
+        let start_cube_z = runtime.snapshot().cube.position_m[2];
+        let handle = runtime.handle();
+        let status = Arc::new(Mutex::new(ControlDaemonStatus::default()));
+        let shutdown = Arc::new(AtomicBool::new(false));
+        let options = ControlDaemonOptions {
+            mode: TickMode::Headless,
+            shutdown: Arc::clone(&shutdown),
+            status: Arc::clone(&status),
+            viewer: None,
+        };
+        let thread = std::thread::spawn(move || runtime.run_daemon(options));
+
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while status.lock().expect("status").ticks < 5 {
+            assert!(Instant::now() < deadline, "daemon did not tick");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+
+        let goal = SkillGoal {
+            id: 88,
+            skill: SkillKind::PickCube,
+            params: SkillParams::PickCube {
+                side: ArmSide::Right,
+                lift_height_m: 0.08,
+            },
+            ttl_ms: 15_000,
+        };
+        handle.submit_goal(goal).expect("submit pick");
+
+        let deadline = Instant::now() + Duration::from_secs(20);
+        let mut terminal = None;
+        while Instant::now() < deadline && terminal.is_none() {
+            while let Some(event) = handle.next_event() {
+                if let ControlEvent::Skill(event) = event
+                    && event.goal_id == 88
+                    && matches!(
+                        event.status,
+                        SkillStatus::Done
+                            | SkillStatus::Failed
+                            | SkillStatus::Rejected
+                    )
+                {
+                    terminal = Some(event);
+                }
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        let event = terminal.expect("pick terminal event");
+        assert_eq!(event.status, SkillStatus::Done, "{event:#?}");
+
+        shutdown.store(true, Ordering::Relaxed);
+        let report = thread
+            .join()
+            .expect("control thread")
+            .expect("daemon report");
+        assert!(report.runtime_audit_passed);
+        assert_eq!(report.completed_goals, 1);
+        assert!(report.safety_faults.is_empty());
+        assert!(
+            report.final_cube_position_m[2] >= start_cube_z + 0.07,
+            "final cube: {:?}",
+            report.final_cube_position_m
+        );
+    }
+
+    #[test]
+    fn daemon_publishes_viewer_snapshots_and_honors_pause() {
+        let config = config();
+        let runtime =
+            ControlRuntime::load(scene(), 1, &config).expect("runtime");
+        let render_model = Arc::new(
+            runtime.world().model().copy().expect("copy render model"),
+        );
+        let slot = SnapshotSlot::new();
+        let viewer_control = ViewerControl::new();
+        let status = Arc::new(Mutex::new(ControlDaemonStatus::default()));
+        let shutdown = Arc::new(AtomicBool::new(false));
+        let options = ControlDaemonOptions {
+            mode: TickMode::Paced,
+            shutdown: Arc::clone(&shutdown),
+            status: Arc::clone(&status),
+            viewer: Some(ControlDaemonViewer {
+                slot: slot.clone(),
+                control: Arc::clone(&viewer_control),
+                render_model,
+                target_fps: 60,
+            }),
+        };
+        let thread = std::thread::spawn(move || {
+            let mut runtime = runtime;
+            runtime.run_daemon(options)
+        });
+
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let mut snapshot = None;
+        while Instant::now() < deadline && snapshot.is_none() {
+            snapshot = slot.take();
+            if snapshot.is_none() {
+                std::thread::sleep(Duration::from_millis(2));
+            }
+        }
+        assert!(snapshot.is_some(), "viewer snapshot was not published");
+
+        viewer_control.publish_viewer_state(true, false);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let mut paused_seen = false;
+        while Instant::now() < deadline && !paused_seen {
+            paused_seen = status.lock().expect("status").paused;
+            if !paused_seen {
+                std::thread::sleep(Duration::from_millis(2));
+            }
+        }
+        assert!(paused_seen, "daemon did not observe viewer pause");
+        let ticks_while_paused = status.lock().expect("status").ticks;
+        std::thread::sleep(Duration::from_millis(80));
+        assert_eq!(
+            status.lock().expect("status").ticks,
+            ticks_while_paused,
+            "daemon stepped while viewer was paused"
+        );
+
+        viewer_control.publish_viewer_state(false, false);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while Instant::now() < deadline
+            && status.lock().expect("status").ticks <= ticks_while_paused
+        {
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        assert!(
+            status.lock().expect("status").ticks > ticks_while_paused,
+            "daemon did not resume after viewer unpause"
+        );
+
+        shutdown.store(true, Ordering::Relaxed);
+        let report = thread
+            .join()
+            .expect("control thread")
+            .expect("daemon report");
+        assert!(report.ticks >= 1);
+        assert!(report.safety_faults.is_empty());
+    }
+
+    #[test]
+    fn daemon_stays_alive_in_safe_hold_after_safety_fault() {
+        let mut config = config();
+        config.control.safety.max_contact_force_n = 0.1;
+        let runtime =
+            ControlRuntime::load(scene(), 1, &config).expect("runtime");
+        let handle = runtime.handle();
+        let status = Arc::new(Mutex::new(ControlDaemonStatus::default()));
+        let shutdown = Arc::new(AtomicBool::new(false));
+        let options = ControlDaemonOptions {
+            mode: TickMode::Headless,
+            shutdown: Arc::clone(&shutdown),
+            status: Arc::clone(&status),
+            viewer: None,
+        };
+        let thread = std::thread::spawn(move || {
+            let mut runtime = runtime;
+            runtime.run_daemon(options)
+        });
+
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !status.lock().expect("status").faulted {
+            assert!(
+                Instant::now() < deadline,
+                "daemon did not latch expected safety fault"
+            );
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        let ticks_at_fault = status.lock().expect("status").ticks;
+        std::thread::sleep(Duration::from_millis(20));
+        let ticks_later = status.lock().expect("status").ticks;
+        assert!(
+            ticks_later > ticks_at_fault,
+            "daemon exited instead of holding safely"
+        );
+
+        let goal = SkillGoal {
+            id: 99,
+            skill: SkillKind::HandOpen,
+            params: SkillParams::Hand {
+                side: ArmSide::Left,
+                synergy: HandSynergy::Open,
+            },
+            ttl_ms: 3_000,
+        };
+        handle.submit_goal(goal).expect("submit goal while faulted");
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let mut rejected = false;
+        while Instant::now() < deadline && !rejected {
+            while let Some(event) = handle.next_event() {
+                if let ControlEvent::Skill(event) = event
+                    && event.goal_id == 99
+                    && event.status == SkillStatus::Rejected
+                {
+                    rejected = true;
+                }
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        assert!(rejected, "faulted daemon accepted a motion goal");
+
+        shutdown.store(true, Ordering::Relaxed);
+        let report = thread
+            .join()
+            .expect("control thread")
+            .expect("daemon report");
+        assert!(!report.safety_faults.is_empty());
+        assert!(report.rejected_goals >= 1);
+        assert!(report.runtime_audit_passed);
+        assert_eq!(report.qpos_writes, 0);
+        assert_eq!(report.qvel_writes, 0);
     }
 }

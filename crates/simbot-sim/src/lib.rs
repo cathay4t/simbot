@@ -25,8 +25,9 @@ pub use camera::{
     RgbImage,
 };
 pub use control::{
-    ControlRunOptions, ControlRunReport, ControlRuntime, ControlRuntimeError,
-    safe_primitive_goals, validate_runtime_config,
+    ControlDaemonOptions, ControlDaemonReport, ControlDaemonStatus,
+    ControlDaemonViewer, ControlRunOptions, ControlRunReport, ControlRuntime,
+    ControlRuntimeError, safe_primitive_goals, validate_runtime_config,
 };
 pub use ffi::{
     CameraAction, FreeCamera, FreeCameraController, MujocoBuildInfo,

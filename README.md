@@ -262,7 +262,8 @@ crates/
                             policy trait, hand synergies, state/hash, telemetry,
                             channels, config, redaction, DeepSeek M3 protocol
   simbot-cli/               `simbot` binary, doctor, sim-check, capture, view,
-                            observe (M3), run (M4 control loop), probe
+                            observe (M3), run (M4 control loop), up/down/pick
+                            background daemon, probe
 tests/
   recorded_deepseek/        synthetic replay bundles; no live keys/account data
 docs/
@@ -313,6 +314,9 @@ cargo run -p simbot-cli -- observe --output captures/m3
 cargo run -p simbot-cli -- observe --scramble d-layer --output captures/m3-d
 cargo run -p simbot-cli -- observe --replay tests/recorded_deepseek/m3_valid_bundle.json --scramble d-layer --output captures/m3-replay
 cargo run -p simbot-cli -- view
+cargo run -p simbot-cli -- up
+cargo run -p simbot-cli -- pick --hand right
+cargo run -p simbot-cli -- down
 cargo run -p simbot-cli -- run
 cargo run -p simbot-cli -- run --verify-replay
 cargo run -p simbot-cli -- run --mode paced --idle-only --max-ticks 3
@@ -338,6 +342,51 @@ cargo run -p simbot-cli -- run --mode paced --idle-only --max-ticks 3
   `cargo run -p simbot-cli -- sim-check`.
 - Headless stereo eye capture:
   `cargo run -p simbot-cli -- capture --poses 3 --output captures`.
+
+### Background robot: `up`, `down`, and `pick`
+
+`up`, `down`, and `pick` provide a small background development loop around the
+same single-owner MuJoCo/control runtime:
+
+```sh
+cargo run -p simbot-cli -- up              # start MuJoCo + robot in background
+cargo run -p simbot-cli -- pick --hand right
+cargo run -p simbot-cli -- down            # stop the background daemon
+```
+
+- `up` launches a detached `simbot daemon` process that loads the configured
+  scene, owns the only MuJoCo world, and runs the 50 Hz paced control loop.
+  It waits for the daemon to report ready (after five settled ticks) and
+  returns to the shell. By default it also opens the built-in debug viewer
+  window showing the same live simulation; if no X11/Wayland display is
+  reachable it logs the viewer error and runs headless instead. Pass
+  `--headless` to skip the viewer entirely. Re-running `up` while the daemon
+  is alive reports `already running` without starting a second simulation.
+- `pick` instructs the running daemon to execute the production measured
+  `pick_cube` skill, waits for the measured `Done`/`Failed`/`Rejected` result,
+  and prints the final cube position, measured lift, pad-contact count,
+  contact force, penetration, and safety faults. Options are
+  `--hand left|right` (default `right`), `--lift-height-m <M>` (default
+  `0.08`, valid range `0.03..=0.18`), and `--timeout-s <S>` (default `20`).
+  A rejected pick (for example when the hands are already holding the cube or
+  a safety fault is latched) reports `FAIL` honestly and exits 1.
+- `down` asks the daemon to shut down through the request mailbox, waits for
+  the process to exit (falling back to `SIGTERM` after five seconds), cleans
+  stale runtime files, and reports `Result: PASS`. Running `down` when nothing
+  is active is a successful no-op.
+- Runtime state defaults to `$SIMBOT_RUNTIME_DIR`, then
+  `$XDG_RUNTIME_DIR/simbot` when writable, otherwise a per-user directory in
+  the system temp directory. Override it with the global `--runtime-dir <DIR>`
+  option. The directory contains `daemon.pid`, `daemon.lock`, `status.json`,
+  `daemon.log`, and the `requests/` and `responses/` mailboxes used for atomic
+  JSON commands. The daemon and its IPC thread never write actuators or step
+  physics; goals and events flow through the existing `ControlHandle`
+  latest-wins slot and bounded event queue, and viewer snapshots use the
+  non-blocking latest-wins slot.
+- Closing the viewer window stops the daemon cleanly. A latched safety fault
+  keeps the daemon alive in safe hold (status `faulted`) and rejects further
+  motion goals; restart with `down`/`up` to clear it. Runtime files live under
+  the selected runtime directory, not in the repository.
 
 ### `run` (M4)
 
@@ -395,6 +444,8 @@ simulator oracle is used only for local evaluation, never in requests.
   `manifest.json` under `--output` (default `captures/`).
 - `view` is an optional winit/glutin/egui debug viewer reading copied snapshots
   through a non-blocking latest-wins slot. It is not part of perception.
+- `up`, `down`, and `pick` manage the background MuJoCo/robot daemon as
+  described above. `daemon` is a hidden foreground entry point used by `up`.
 - `run` executes the M4 control runtime in headless or paced mode as described
   above.
 - `doctor` reports Rust/Cargo, MuJoCo FFI, clang/libclang, OpenGL/EGL, key

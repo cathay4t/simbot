@@ -18,13 +18,20 @@ use clap::{Parser, Subcommand, ValueEnum};
                   offscreen stereo capture, and an optional debug viewer; \
                   M3 adds the DeepSeek observation and solve-plan protocol; \
                   M4 adds the 50 Hz control loop, safety, skills, command \
-                  compiler, and safe robot primitives."
+                  compiler, and safe robot primitives; `up`/`down`/`pick` \
+                  run the robot in the background."
 )]
 pub struct Cli {
     /// Directory containing simbot.toml, control.toml, skills.toml, and
     /// deepseek.toml.
     #[arg(long, global = true, value_name = "DIR", default_value = "configs")]
     pub config_dir: PathBuf,
+
+    /// Runtime directory for the background daemon's pid, status, requests,
+    /// responses, and log (default: $SIMBOT_RUNTIME_DIR,
+    /// $XDG_RUNTIME_DIR/simbot, or a per-user temp directory).
+    #[arg(long, global = true, value_name = "DIR")]
+    pub runtime_dir: Option<PathBuf>,
 
     /// Subcommand to run.
     #[command(subcommand)]
@@ -88,6 +95,37 @@ pub enum Commands {
         scramble: ObserveScramble,
     },
 
+    /// Start MuJoCo and the robot controller in the background.
+    Up {
+        /// Do not open the optional desktop viewer window.
+        #[arg(long)]
+        headless: bool,
+    },
+
+    /// Stop the background MuJoCo/robot daemon.
+    Down,
+
+    /// Instruct the running background robot to pick up the cube.
+    Pick {
+        /// Hand that performs the top grasp.
+        #[arg(long, value_enum, default_value_t = PickHand::Right)]
+        hand: PickHand,
+        /// Vertical lift from the measured starting cube center (m).
+        #[arg(long, default_value_t = 0.08, value_name = "METERS")]
+        lift_height_m: f64,
+        /// Maximum wall time to wait for the measured pick result.
+        #[arg(long, default_value_t = 20.0, value_name = "SECONDS")]
+        timeout_s: f64,
+    },
+
+    /// Internal foreground daemon started by `simbot up`.
+    #[command(hide = true)]
+    Daemon {
+        /// Do not open the optional desktop viewer window.
+        #[arg(long)]
+        headless: bool,
+    },
+
     /// Run the M4 control loop and safe robot primitives.
     Run {
         /// Control-loop timing mode.
@@ -117,6 +155,25 @@ pub enum Commands {
 
     /// Run evaluation over recorded runs (M7).
     Eval,
+}
+
+/// Hand selector for `simbot pick`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum PickHand {
+    /// Robot's left hand.
+    Left,
+    /// Robot's right hand.
+    Right,
+}
+
+impl PickHand {
+    /// Convert to the core arm-side contract.
+    pub fn arm_side(self) -> simbot_core::contracts::ArmSide {
+        match self {
+            Self::Left => simbot_core::contracts::ArmSide::Left,
+            Self::Right => simbot_core::contracts::ArmSide::Right,
+        }
+    }
 }
 
 /// Fixed test-scramble selector for `simbot observe`.

@@ -8,6 +8,42 @@ fn simbot() -> Command {
     Command::new(env!("CARGO_BIN_EXE_simbot"))
 }
 
+fn simbot_in(runtime_dir: &Path) -> Command {
+    let mut command = simbot();
+    command
+        .current_dir(workspace_root())
+        .arg("--runtime-dir")
+        .arg(runtime_dir);
+    command
+}
+
+struct BackgroundDaemon {
+    runtime: tempfile::TempDir,
+}
+
+impl BackgroundDaemon {
+    fn start() -> Self {
+        let runtime = tempfile::tempdir().expect("runtime tempdir");
+        let output = simbot_in(runtime.path())
+            .args(["up", "--headless"])
+            .output()
+            .expect("simbot up");
+        assert!(
+            output.status.success(),
+            "simbot up failed:\nstdout:\n{}\nstderr:\n{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        Self { runtime }
+    }
+}
+
+impl Drop for BackgroundDaemon {
+    fn drop(&mut self) {
+        let _ = simbot_in(self.runtime.path()).arg("down").output();
+    }
+}
+
 fn workspace_root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../..")
@@ -43,6 +79,9 @@ fn help_lists_all_subcommands() {
         "capture",
         "view",
         "observe",
+        "up",
+        "down",
+        "pick",
         "run",
         "solve",
         "eval",
@@ -63,6 +102,9 @@ fn every_subcommand_has_help() {
         "capture",
         "view",
         "observe",
+        "up",
+        "down",
+        "pick",
         "run",
         "solve",
         "eval",
@@ -993,5 +1035,140 @@ fn observe_replay_retries_validation_failures_with_feedback() {
     assert_eq!(
         evaluation["observation_score"]["orientation"]["exact"],
         true
+    );
+}
+
+#[test]
+fn pick_without_daemon_fails_with_actionable_message() {
+    let runtime = tempfile::tempdir().expect("runtime tempdir");
+    let output = simbot_in(runtime.path())
+        .args(["pick", "--hand", "right"])
+        .output()
+        .expect("simbot pick");
+    assert_eq!(output.status.code(), Some(1));
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("no running simbot daemon"), "{stderr}");
+    assert!(stderr.contains("simbot up"), "{stderr}");
+}
+
+#[test]
+fn up_down_lifecycle_starts_and_stops_background_daemon() {
+    let runtime = tempfile::tempdir().expect("runtime tempdir");
+    let up = simbot_in(runtime.path())
+        .args(["up", "--headless"])
+        .output()
+        .expect("simbot up");
+    let stdout = String::from_utf8_lossy(&up.stdout);
+    let stderr = String::from_utf8_lossy(&up.stderr);
+    assert!(
+        up.status.success(),
+        "simbot up failed:\nstdout:\n{stdout}\nstderr:\n{stderr}"
+    );
+    assert!(stdout.contains("simbot up"), "{stdout}");
+    assert!(stdout.contains("Daemon: running"), "{stdout}");
+    assert!(stdout.contains("Viewer: disabled"), "{stdout}");
+    assert!(stdout.contains("Result: PASS"), "{stdout}");
+
+    let status_path = runtime.path().join("status.json");
+    let status: serde_json::Value = serde_json::from_str(
+        &fs::read_to_string(&status_path).expect("read status.json"),
+    )
+    .expect("parse status.json");
+    assert_eq!(status["ready"], true);
+    assert_eq!(status["state"], "running");
+    assert_eq!(status["viewer"], false);
+    assert!(
+        status["safety_faults"]
+            .as_array()
+            .is_some_and(|f| f.is_empty())
+    );
+    assert!(runtime.path().join("daemon.pid").is_file());
+
+    let up_again = simbot_in(runtime.path())
+        .args(["up", "--headless"])
+        .output()
+        .expect("second simbot up");
+    let stdout_again = String::from_utf8_lossy(&up_again.stdout);
+    assert!(
+        up_again.status.success(),
+        "second up failed:\nstdout:\n{stdout_again}\nstderr:\n{}",
+        String::from_utf8_lossy(&up_again.stderr)
+    );
+    assert!(stdout_again.contains("already running"), "{stdout_again}");
+
+    let down = simbot_in(runtime.path())
+        .arg("down")
+        .output()
+        .expect("simbot down");
+    let stdout_down = String::from_utf8_lossy(&down.stdout);
+    assert!(
+        down.status.success(),
+        "simbot down failed:\nstdout:\n{stdout_down}\nstderr:\n{}",
+        String::from_utf8_lossy(&down.stderr)
+    );
+    assert!(stdout_down.contains("Daemon: stopped"), "{stdout_down}");
+    assert!(stdout_down.contains("Result: PASS"), "{stdout_down}");
+    assert!(!runtime.path().join("daemon.pid").exists());
+    assert!(!status_path.exists());
+
+    let down_again = simbot_in(runtime.path())
+        .arg("down")
+        .output()
+        .expect("second simbot down");
+    assert!(down_again.status.success());
+    assert!(
+        String::from_utf8_lossy(&down_again.stdout)
+            .contains("Daemon: not running")
+    );
+}
+
+#[test]
+fn pick_instructs_background_daemon_and_reports_measured_lift() {
+    let daemon = BackgroundDaemon::start();
+    let runtime = daemon.runtime.path();
+
+    let pick = simbot_in(runtime)
+        .args([
+            "pick",
+            "--hand",
+            "right",
+            "--lift-height-m",
+            "0.08",
+            "--timeout-s",
+            "30",
+        ])
+        .output()
+        .expect("simbot pick");
+    let stdout = String::from_utf8_lossy(&pick.stdout);
+    let stderr = String::from_utf8_lossy(&pick.stderr);
+    assert!(
+        pick.status.success(),
+        "simbot pick failed:\nstdout:\n{stdout}\nstderr:\n{stderr}"
+    );
+    assert!(stdout.contains("simbot pick"), "{stdout}");
+    assert!(stdout.contains("Hand: right"), "{stdout}");
+    assert!(stdout.contains("Result: PASS"), "{stdout}");
+    assert!(stdout.contains("status: done"), "{stdout}");
+    assert!(stdout.contains("safety_faults: 0"), "{stdout}");
+    let lift = stdout
+        .lines()
+        .find_map(|line| line.trim().strip_prefix("lift_m: "))
+        .and_then(|value| value.parse::<f64>().ok())
+        .expect("lift_m line");
+    assert!(
+        lift >= 0.07,
+        "expected >= 0.07 m lift, got {lift}:\n{stdout}"
+    );
+
+    let second = simbot_in(runtime)
+        .args(["pick", "--hand", "right"])
+        .output()
+        .expect("second simbot pick");
+    let second_stdout = String::from_utf8_lossy(&second.stdout);
+    assert_eq!(second.status.code(), Some(1));
+    assert!(second_stdout.contains("Result: FAIL"), "{second_stdout}");
+    assert!(
+        second_stdout.contains("hands are not free"),
+        "{second_stdout}"
     );
 }
