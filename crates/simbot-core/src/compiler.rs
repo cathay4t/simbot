@@ -480,6 +480,8 @@ impl CommandCompiler {
             verify_id,
             SkillKind::VerifyLayer,
             SkillParams::VerifyLayer {
+                stabilizer: roles.stabilizer,
+                turner: roles.turner,
                 face: cube_move.face,
                 orientation: staged_orientation,
                 expected_angle_deg,

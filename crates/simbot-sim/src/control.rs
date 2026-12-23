@@ -1459,18 +1459,26 @@ mod tests {
         config
             .skills
             .skills
-            .get_mut("stabilize")
-            .expect("stabilize")
+            .get_mut("reorient_cube")
+            .expect("reorient_cube")
             .timeout_s = 10.0;
         let mut runtime =
             ControlRuntime::load(scene(), 3, &config).expect("runtime");
         runtime.skill_manager.set_cube_held(true);
         let goal = SkillGoal {
             id: 300,
-            skill: SkillKind::Stabilize,
-            params: SkillParams::Stabilize {
-                side: ArmSide::Left,
-                face: simbot_core::deepseek::protocol::Face::U,
+            skill: SkillKind::ReorientCube,
+            params: SkillParams::ReorientCube {
+                stabilizer: ArmSide::Left,
+                target_orientation:
+                    simbot_core::deepseek::protocol::CubeOrientation {
+                        top:
+                            simbot_core::deepseek::protocol::StickerColor::White,
+                        front:
+                            simbot_core::deepseek::protocol::StickerColor::Green,
+                        right:
+                            simbot_core::deepseek::protocol::StickerColor::Red,
+                    },
             },
             ttl_ms: 10_000,
         };

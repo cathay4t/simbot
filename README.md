@@ -51,6 +51,15 @@ remain open. See [docs/milestones/M5.md](docs/milestones/M5.md),
   has not yet produced an oracle-verified face permutation. No success-rate
   or fixed-sequence claims are made yet.
 
+- Layer-turn skills now emit measured end-effector trajectories rather than
+  hand-synergy-only commands. The revised strategy follows the human
+  arrangement: right-hand pick to a higher pose, left palm-up cradle, then a
+  right-hand turn of the exposed top layer. The cradle pose and turner staging
+  are reachable, but the handoff still traps the left thumb under the cube
+  and can cause hand-hand contact or a cube-velocity fault during release.
+  Both cradle-transfer and full-turn tests remain ignored, so no lower-anchor
+  or face-turn claim is made.
+
 ### M6 progress (2026-12-23)
 
 - `simbot-core::task` adds the deterministic M6 Task Layer: validated solve

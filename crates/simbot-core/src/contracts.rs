@@ -73,6 +73,13 @@ pub enum HandSynergy {
     Hook,
     /// Thumb/index pads present a stable touch face.
     Pad,
+    /// Thumb and outer-finger pads grip a layer while the other fingers
+    /// tuck clear of the cube and table.
+    LayerPinch,
+    /// Partial release from a layer pinch without a full open-hand snap.
+    LayerRelease,
+    /// Palm-up cradle around the lower two cube layers.
+    Cradle,
 }
 
 impl HandSynergy {
@@ -87,6 +94,9 @@ impl HandSynergy {
             Self::Comb => "comb",
             Self::Hook => "hook",
             Self::Pad => "pad",
+            Self::LayerPinch => "layer_pinch",
+            Self::LayerRelease => "layer_release",
+            Self::Cradle => "cradle",
         }
     }
 }
@@ -426,6 +436,10 @@ pub enum SkillParams {
     },
     /// Verify measured layer rotation.
     VerifyLayer {
+        /// Hand continuing to cradle the cube.
+        stabilizer: ArmSide,
+        /// Hand that performed and released the turn.
+        turner: ArmSide,
         /// Target canonical face.
         face: Face,
         /// Orientation expected after the move.

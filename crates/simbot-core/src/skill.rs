@@ -67,6 +67,42 @@ const PLACE_OPEN_START_MS: u64 =
 const PLACE_COMPLETE_MS: u64 =
     PLACE_OPEN_START_MS + PLACE_OPEN_MS + PLACE_RETRACT_MS + PLACE_SETTLE_MS;
 
+// M5 top-layer turn geometry. The cube is 57 mm wide with three 19 mm layers;
+// the top-layer seam is 9.5 mm above the cube centre.
+const LAYER_HALF_EDGE_M: f64 = 0.0285;
+const LAYER_HEIGHT_M: f64 = 0.019;
+const LAYER_TOP_SEAM_OFFSET_M: f64 = LAYER_HALF_EDGE_M - LAYER_HEIGHT_M;
+const LAYER_CONTACT_Z_MARGIN_M: f64 = 0.0015;
+const LAYER_CRADLE_Z_OFFSET_M: f64 = 0.069;
+const LAYER_CRADLE_STAGE_X_OFFSET_M: f64 = 0.30;
+const LAYER_CRADLE_Y_OFFSET_M: f64 = 0.0;
+const LAYER_SIDE_STAGE_OFFSET_M: f64 = 0.155;
+const LAYER_SIDE_HIGH_OFFSET_M: f64 = 0.05;
+const LAYER_SIDE_TURNER_Z_OFFSET_M: f64 = 0.031;
+const LAYER_CLEAR_OFFSET_M: f64 = 0.20;
+const LAYER_CORE_MAX_ROTATION_RAD: f64 = 0.12;
+const LAYER_STABILIZE_APPROACH_MS: u64 = 800;
+const LAYER_STABILIZE_ROTATE_MS: u64 = 400;
+const LAYER_STABILIZE_DESCEND_MS: u64 = 600;
+const LAYER_STABILIZE_STAGE_HOLD_MS: u64 = 400;
+const LAYER_STABILIZE_TRANSLATE_MS: u64 = 800;
+const LAYER_STABILIZE_CRADLE_MS: u64 = LAYER_STABILIZE_APPROACH_MS
+    + LAYER_STABILIZE_ROTATE_MS
+    + LAYER_STABILIZE_DESCEND_MS
+    + LAYER_STABILIZE_STAGE_HOLD_MS
+    + LAYER_STABILIZE_TRANSLATE_MS;
+const LAYER_STABILIZE_SETTLE_MS: u64 = 2_000;
+const LAYER_STABILIZE_COMPLETE_MS: u64 =
+    LAYER_STABILIZE_CRADLE_MS + LAYER_STABILIZE_SETTLE_MS;
+const LAYER_APPROACH_MS: u64 = 1_000;
+const LAYER_GRASP_DESCEND_MS: u64 = 1_200;
+const LAYER_GRASP_TRANSLATE_MS: u64 = 500;
+const LAYER_GRASP_CLOSE_MS: u64 = 500;
+const LAYER_GRASP_COMPLETE_MS: u64 =
+    LAYER_GRASP_DESCEND_MS + LAYER_GRASP_TRANSLATE_MS + LAYER_GRASP_CLOSE_MS;
+const LAYER_ROTATE_MS: u64 = 3_000;
+const LAYER_RELEASE_MS: u64 = 1_200;
+
 /// Runtime options for [`SkillManager`].
 #[derive(Debug, Clone, PartialEq)]
 pub struct SkillManagerOptions {
@@ -283,7 +319,9 @@ struct ActiveSkill {
     completion_ticks: u32,
     phase: SkillPhase,
     start_cube_position_m: [f64; 3],
+    start_cube_orientation_quat: [f64; 4],
     start_hinge_angle_rad: Option<f64>,
+    start_ee_poses: [Option<EndEffectorPose>; 2],
     unwind: Option<UnwindPlan>,
     last_measured_evidence: SkillEvidence,
 }
@@ -313,7 +351,9 @@ impl ActiveSkill {
             completion_ticks: 0,
             phase,
             start_cube_position_m: snapshot.cube.position_m,
+            start_cube_orientation_quat: snapshot.cube.orientation_quat,
             start_hinge_angle_rad,
+            start_ee_poses: measured_ee_poses(snapshot),
             unwind: None,
             last_measured_evidence: SkillEvidence::default(),
         }
@@ -670,9 +710,34 @@ impl SkillManager {
                 | SkillKind::VerifyLayer
         ) && !projected_held
         {
-            return Err(SkillError::Precondition(
-                "layer skill requires cube held by both hands".to_owned(),
-            ));
+            let initial_stabilize = match &goal.params {
+                SkillParams::Stabilize { side, .. } => {
+                    let lifted = snapshot.cube.position_m[2]
+                        > self.options.min_cube_height_m + 0.03;
+                    let opposite = side.opposite();
+                    let physical_hold =
+                        opposed_pad_contacts(snapshot, opposite)
+                            && lifted
+                            && snapshot.cube_speed_m_s()
+                                <= HOLD_MAX_CUBE_SPEED_M_S
+                            && snapshot.cube_angular_speed_rad_s()
+                                <= HOLD_MAX_CUBE_ANGULAR_SPEED_RAD_S;
+                    let queued_pick = self.has_pick_goal_for(opposite);
+                    side_cube_contact_count(snapshot, *side) == 0
+                        && (physical_hold || queued_pick)
+                }
+                _ => false,
+            };
+            if !initial_stabilize {
+                return Err(SkillError::Precondition(
+                    "layer skill requires a measured bimanual hold or an \
+                     initial stabilize from the opposite hand's pad grasp"
+                        .to_owned(),
+                ));
+            }
+        }
+        if let Some(reason) = unsupported_layer_slot(goal) {
+            return Err(SkillError::Precondition(reason));
         }
         if matches!(
             goal.skill,
@@ -757,6 +822,20 @@ impl SkillManager {
         Ok(())
     }
 
+    fn has_pick_goal_for(&self, side: ArmSide) -> bool {
+        let matches_pick = |goal: &SkillGoal| {
+            matches!(
+                goal.params,
+                SkillParams::PickCube { side: pick_side, .. }
+                    if pick_side == side
+            )
+        };
+        self.active
+            .as_ref()
+            .is_some_and(|active| matches_pick(&active.goal))
+            || self.queue.iter().any(|queued| matches_pick(&queued.goal))
+    }
+
     fn projected_cube_held(
         &self,
         snapshot: &StateSnapshot,
@@ -766,7 +845,7 @@ impl SkillManager {
             || (side_cube_contact_count(snapshot, ArmSide::Left) > 0
                 && side_cube_contact_count(snapshot, ArmSide::Right) > 0);
         let apply = |held: &mut bool, skill: SkillKind| match skill {
-            SkillKind::HoldCube => *held = true,
+            SkillKind::HoldCube | SkillKind::Stabilize => *held = true,
             SkillKind::Home | SkillKind::PlaceCube | SkillKind::HandOpen => {
                 *held = false;
             }
@@ -919,13 +998,23 @@ impl SkillManager {
             let stalled = elapsed_ms
                 .saturating_sub(active_mut.last_progress_elapsed_ms)
                 as f64;
+            let layer_in_progress = match active_mut.goal.skill {
+                SkillKind::Stabilize => {
+                    elapsed_ms < LAYER_STABILIZE_COMPLETE_MS
+                }
+                SkillKind::ApproachLayer => elapsed_ms < LAYER_APPROACH_MS,
+                SkillKind::GraspLayer => elapsed_ms < LAYER_GRASP_COMPLETE_MS,
+                SkillKind::ReleaseLayer => elapsed_ms < LAYER_RELEASE_MS,
+                _ => false,
+            };
             let stall_suppressed = (active_mut.goal.skill
                 == SkillKind::PickCube
                 && measurement.error <= 0.05)
                 || (active_mut.goal.skill == SkillKind::HoldCube
                     && elapsed_ms < HOLD_COMPLETE_MS)
                 || (active_mut.goal.skill == SkillKind::PlaceCube
-                    && elapsed_ms < PLACE_COMPLETE_MS);
+                    && elapsed_ms < PLACE_COMPLETE_MS)
+                || layer_in_progress;
             (stalled >= self.options.max_stall_ms
                 && !measurement.complete
                 && !stall_suppressed)
@@ -967,6 +1056,9 @@ impl SkillManager {
                     | SkillKind::TouchCube => {
                         self.cube_held = false;
                         self.clear_rotation_history();
+                    }
+                    SkillKind::Stabilize => {
+                        self.cube_held = true;
                     }
                     SkillKind::ReorientCube => {
                         self.clear_rotation_history();
@@ -1372,6 +1464,31 @@ fn initial_phase(skill: &SkillKind) -> SkillPhase {
     }
 }
 
+fn unsupported_layer_slot(goal: &SkillGoal) -> Option<String> {
+    let (face, orientation) = match &goal.params {
+        SkillParams::Stabilize { face, .. }
+        | SkillParams::GraspLayer { face, .. } => (*face, None),
+        SkillParams::ApproachLayer {
+            face, orientation, ..
+        }
+        | SkillParams::RotateLayer {
+            face, orientation, ..
+        } => (*face, Some(*orientation)),
+        _ => return None,
+    };
+    let slot_is_top = match orientation {
+        Some(orientation) => orientation.top.canonical_face() == Some(face),
+        None => face == Face::U,
+    };
+    (!slot_is_top).then(|| {
+        format!(
+            "physical layer turns are implemented only for the top slot; \
+             face {} is not currently on top",
+            face.as_str()
+        )
+    })
+}
+
 fn validate_params(
     goal: &SkillGoal,
     options: &SkillManagerOptions,
@@ -1711,43 +1828,90 @@ fn measure_completion(
             )
         }
         SkillParams::Stabilize { side, .. } => {
-            let contact = side_cube_contact_count(snapshot, *side) > 0;
-            (contact && snapshot.cube_speed_m_s() <= 0.20, 0.0)
+            let cube_z = snapshot.cube.position_m[2];
+            let turner = side.opposite();
+            let lower = side_lower_layer_contact_count(snapshot, *side, cube_z);
+            let target =
+                side_target_layer_contact_count(snapshot, *side, cube_z);
+            let turner_contacts = side_cube_contact_count(snapshot, turner);
+            let lifted = cube_z > options.min_cube_height_m + 0.03;
+            let stable = snapshot.cube_speed_m_s() <= 0.20;
+            let trajectory = layer_stabilize_trajectory(active, elapsed_ms);
+            let pose_error = trajectory.target_ee[side.index()]
+                .map(|target| {
+                    end_effector_completion(snapshot, *side, target, options).1
+                })
+                .unwrap_or(f64::INFINITY);
+            evidence.position_error_m = Some(pose_error);
+            (
+                elapsed_ms >= LAYER_STABILIZE_COMPLETE_MS
+                    && lower >= 1
+                    && target == 0
+                    && turner_contacts == 0
+                    && lifted
+                    && stable,
+                pose_error,
+            )
         }
         SkillParams::ApproachLayer {
             turner, stabilizer, ..
         } => {
-            let turn_contact = side_cube_contact_count(snapshot, *turner) > 0;
-            let stable_contact =
-                side_cube_contact_count(snapshot, *stabilizer) > 0;
+            let cube_z = snapshot.cube.position_m[2];
+            let lower =
+                side_lower_layer_contact_count(snapshot, *stabilizer, cube_z);
+            let turn_contact =
+                side_target_layer_contact_count(snapshot, *turner, cube_z);
+            let trajectory = layer_approach_trajectory(active, elapsed_ms);
+            let pose_error = trajectory.target_ee[turner.index()]
+                .map(|target| {
+                    end_effector_completion(snapshot, *turner, target, options)
+                        .1
+                })
+                .unwrap_or(f64::INFINITY);
+            evidence.position_error_m = Some(pose_error);
             (
-                turn_contact && stable_contact,
-                if turn_contact && stable_contact {
-                    0.0
-                } else {
-                    1.0
-                },
+                elapsed_ms >= LAYER_APPROACH_MS
+                    && lower >= 1
+                    && turn_contact == 0
+                    && pose_error <= options.position_tolerance_m,
+                pose_error,
             )
         }
         SkillParams::GraspLayer {
             turner, stabilizer, ..
         } => {
-            let turn_contact = side_cube_contact_count(snapshot, *turner) > 0;
-            let stable_contact =
-                side_cube_contact_count(snapshot, *stabilizer) > 0;
+            let cube_z = snapshot.cube.position_m[2];
+            let lower =
+                side_lower_layer_contact_count(snapshot, *stabilizer, cube_z);
+            let turn_contact =
+                side_target_layer_contact_count(snapshot, *turner, cube_z);
+            let stable = snapshot.cube_speed_m_s() <= 0.20;
+            let contact_error =
+                1.0 - f64::from(turn_contact.min(2) as u8) / 2.0;
+            evidence.position_error_m = Some(contact_error);
             (
-                turn_contact && stable_contact,
-                if turn_contact && stable_contact {
-                    0.0
-                } else {
-                    1.0
-                },
+                elapsed_ms >= LAYER_GRASP_COMPLETE_MS
+                    && lower >= 1
+                    && turn_contact >= 2
+                    && stable,
+                contact_error,
             )
         }
         SkillParams::RotateLayer {
             face, angle_deg, ..
         } => {
             let start = active.start_hinge_angle_rad;
+            let cube_z = snapshot.cube.position_m[2];
+            let stabilizer = match &active.goal.params {
+                SkillParams::RotateLayer { stabilizer, .. } => *stabilizer,
+                _ => ArmSide::Left,
+            };
+            let lower =
+                side_lower_layer_contact_count(snapshot, stabilizer, cube_z);
+            let core_rotation = quat_angle_between(
+                active.start_cube_orientation_quat,
+                snapshot.cube.orientation_quat,
+            );
             if let (Some(start), Some(current)) =
                 (start, snapshot.hinge_angle_rad(*face))
             {
@@ -1755,16 +1919,33 @@ fn measure_completion(
                 let observed = wrap_angle(current - start);
                 let error = wrap_angle(observed - expected).abs();
                 evidence.position_error_m = None;
-                (error <= options.layer_tolerance_rad, error)
+                (
+                    error <= options.layer_tolerance_rad
+                        && lower >= 1
+                        && core_rotation <= LAYER_CORE_MAX_ROTATION_RAD
+                        && snapshot.cube_speed_m_s() <= 0.20,
+                    error,
+                )
             } else {
                 (false, std::f64::consts::PI)
             }
         }
-        SkillParams::ReleaseLayer { .. } => {
+        SkillParams::ReleaseLayer { stabilizer, turner } => {
+            let cube_z = snapshot.cube.position_m[2];
+            let lower =
+                side_lower_layer_contact_count(snapshot, *stabilizer, cube_z);
+            let turner_contacts = side_cube_contact_count(snapshot, *turner);
             let stable = snapshot.cube_speed_m_s() <= 0.20;
-            (stable, snapshot.cube_speed_m_s())
+            (
+                elapsed_ms >= LAYER_RELEASE_MS
+                    && lower >= 1
+                    && turner_contacts == 0
+                    && stable,
+                snapshot.cube_speed_m_s() + f64::from(turner_contacts as u8),
+            )
         }
         SkillParams::VerifyLayer {
+            stabilizer,
             face,
             expected_angle_deg,
             ..
@@ -1776,8 +1957,14 @@ fn measure_completion(
                 let expected = f64::from(*expected_angle_deg).to_radians();
                 let observed = wrap_angle(angle - baseline);
                 let error = wrap_angle(observed - expected).abs();
+                let lower = side_lower_layer_contact_count(
+                    snapshot,
+                    *stabilizer,
+                    snapshot.cube.position_m[2],
+                );
                 (
                     error <= options.layer_tolerance_rad
+                        && lower >= 1
                         && snapshot.cube_speed_m_s() <= 0.20,
                     error,
                 )
@@ -2120,6 +2307,414 @@ fn place_cube_trajectory(
     }
 }
 
+#[derive(Debug, Clone, Copy)]
+struct LayerTrajectory {
+    target_ee: [Option<EndEffectorPose>; 2],
+    target_hand: [HandSynergy; 2],
+}
+
+fn layer_side_sign(side: ArmSide) -> f64 {
+    side.x_sign()
+}
+
+fn layer_cradle_pose(
+    cube_center_m: [f64; 3],
+    _side: ArmSide,
+) -> EndEffectorPose {
+    EndEffectorPose {
+        position_m: [
+            cube_center_m[0],
+            cube_center_m[1] + LAYER_CRADLE_Y_OFFSET_M,
+            cube_center_m[2] - LAYER_CRADLE_Z_OFFSET_M,
+        ],
+        palm_normal: [0.0, 0.0, 1.0],
+        finger_direction: [1.0, 0.0, 0.0],
+    }
+}
+
+fn layer_cradle_stage_pose(
+    cube_center_m: [f64; 3],
+    side: ArmSide,
+) -> EndEffectorPose {
+    let sign = layer_side_sign(side);
+    EndEffectorPose {
+        position_m: [
+            cube_center_m[0] + sign * LAYER_CRADLE_STAGE_X_OFFSET_M,
+            cube_center_m[1] + LAYER_CRADLE_Y_OFFSET_M,
+            cube_center_m[2] - LAYER_CRADLE_Z_OFFSET_M,
+        ],
+        palm_normal: [0.0, 0.0, 1.0],
+        finger_direction: [1.0, 0.0, 0.0],
+    }
+}
+
+fn layer_cradle_high_pose(
+    cube_center_m: [f64; 3],
+    side: ArmSide,
+) -> EndEffectorPose {
+    let sign = layer_side_sign(side);
+    EndEffectorPose {
+        position_m: [
+            cube_center_m[0] + sign * LAYER_CRADLE_STAGE_X_OFFSET_M,
+            cube_center_m[1] + LAYER_CRADLE_Y_OFFSET_M,
+            cube_center_m[2] + 0.10,
+        ],
+        palm_normal: [0.0, 0.0, 1.0],
+        finger_direction: [1.0, 0.0, 0.0],
+    }
+}
+
+fn layer_side_stage_pose(
+    cube_center_m: [f64; 3],
+    side: ArmSide,
+    z_offset_m: f64,
+) -> EndEffectorPose {
+    let sign = layer_side_sign(side);
+    EndEffectorPose {
+        position_m: [
+            cube_center_m[0] + sign * LAYER_SIDE_STAGE_OFFSET_M,
+            cube_center_m[1],
+            cube_center_m[2] + z_offset_m,
+        ],
+        palm_normal: [-sign, 0.0, 0.0],
+        finger_direction: [0.0, 0.0, -1.0],
+    }
+}
+
+fn layer_side_turner_pose(
+    cube_center_m: [f64; 3],
+    side: ArmSide,
+    angle_rad: f64,
+) -> EndEffectorPose {
+    let sign = layer_side_sign(side);
+    let normal = rotate_z([-sign, 0.0, 0.0], angle_rad);
+    EndEffectorPose {
+        position_m: [
+            cube_center_m[0] - normal[0] * 0.075,
+            cube_center_m[1] - normal[1] * 0.075,
+            cube_center_m[2] + LAYER_SIDE_TURNER_Z_OFFSET_M,
+        ],
+        palm_normal: normal,
+        finger_direction: [0.0, 0.0, -1.0],
+    }
+}
+
+fn layer_clear_pose(cube_center_m: [f64; 3], side: ArmSide) -> EndEffectorPose {
+    let sign = layer_side_sign(side);
+    EndEffectorPose {
+        position_m: [
+            cube_center_m[0] + sign * LAYER_CLEAR_OFFSET_M,
+            cube_center_m[1],
+            cube_center_m[2] + LAYER_SIDE_HIGH_OFFSET_M,
+        ],
+        palm_normal: [-sign, 0.0, 0.0],
+        finger_direction: [0.0, 0.0, -1.0],
+    }
+}
+
+fn layer_park_pose(cube_center_m: [f64; 3], side: ArmSide) -> EndEffectorPose {
+    let sign = layer_side_sign(side);
+    EndEffectorPose {
+        position_m: [
+            cube_center_m[0] + sign * 0.20,
+            cube_center_m[1],
+            cube_center_m[2] + 0.15,
+        ],
+        palm_normal: [-sign, 0.0, 0.0],
+        finger_direction: [0.0, 0.0, -1.0],
+    }
+}
+
+fn layer_phase_pose(
+    active: &ActiveSkill,
+    side: ArmSide,
+    start: EndEffectorPose,
+    waypoints: &[(u64, EndEffectorPose)],
+    elapsed_ms: u64,
+) -> EndEffectorPose {
+    let mut pose = start;
+    let mut start_ms = 0_u64;
+    for (end_ms, waypoint) in waypoints {
+        if elapsed_ms < *end_ms {
+            let duration = end_ms.saturating_sub(start_ms).max(1);
+            let t =
+                elapsed_ms.saturating_sub(start_ms) as f64 / duration as f64;
+            let interpolated = interpolate_ee_pose(pose, *waypoint, t);
+            let _ = (active, side);
+            return interpolated;
+        }
+        pose = *waypoint;
+        start_ms = *end_ms;
+    }
+    pose
+}
+
+fn layer_stabilize_trajectory(
+    active: &ActiveSkill,
+    elapsed_ms: u64,
+) -> LayerTrajectory {
+    let SkillParams::Stabilize { side, .. } = &active.goal.params else {
+        return LayerTrajectory {
+            target_ee: [None, None],
+            target_hand: [HandSynergy::Open; 2],
+        };
+    };
+    let stabilizer = *side;
+    let turner = stabilizer.opposite();
+    let cube = active.start_cube_position_m;
+    let cradle = layer_cradle_pose(cube, stabilizer);
+    let high = layer_cradle_high_pose(cube, stabilizer);
+    let stage = layer_cradle_stage_pose(cube, stabilizer);
+    let start_s = active.start_ee_poses[stabilizer.index()].unwrap_or(high);
+    let high_hold_orientation = EndEffectorPose {
+        position_m: high.position_m,
+        palm_normal: start_s.palm_normal,
+        finger_direction: start_s.finger_direction,
+    };
+    let rotate_end = LAYER_STABILIZE_APPROACH_MS + LAYER_STABILIZE_ROTATE_MS;
+    let descend_end = rotate_end + LAYER_STABILIZE_DESCEND_MS;
+    let stage_hold_end = descend_end + LAYER_STABILIZE_STAGE_HOLD_MS;
+    let target_s = layer_phase_pose(
+        active,
+        stabilizer,
+        start_s,
+        &[
+            (LAYER_STABILIZE_APPROACH_MS, high_hold_orientation),
+            (rotate_end, high),
+            (descend_end, stage),
+            (stage_hold_end, stage),
+            (LAYER_STABILIZE_CRADLE_MS, cradle),
+            (LAYER_STABILIZE_COMPLETE_MS, cradle),
+        ],
+        elapsed_ms,
+    );
+    let high_turner = layer_park_pose(cube, turner);
+    let start_t = active.start_ee_poses[turner.index()].unwrap_or(high_turner);
+    let mut lower_t = start_t;
+    lower_t.position_m[2] -= 0.011;
+    let target_t = layer_phase_pose(
+        active,
+        turner,
+        start_t,
+        &[
+            (LAYER_STABILIZE_CRADLE_MS.saturating_sub(1_000), start_t),
+            (LAYER_STABILIZE_CRADLE_MS.saturating_sub(200), lower_t),
+            (LAYER_STABILIZE_CRADLE_MS, lower_t),
+            (LAYER_STABILIZE_COMPLETE_MS, high_turner),
+        ],
+        elapsed_ms,
+    );
+    let mut ee = [None, None];
+    ee[stabilizer.index()] = Some(target_s);
+    ee[turner.index()] = Some(target_t);
+    let mut hands = [HandSynergy::Open; 2];
+    hands[stabilizer.index()] = if elapsed_ms < LAYER_STABILIZE_CRADLE_MS + 400
+    {
+        HandSynergy::Open
+    } else {
+        HandSynergy::Power
+    };
+    hands[turner.index()] = if elapsed_ms < LAYER_STABILIZE_CRADLE_MS {
+        HandSynergy::Pinch
+    } else {
+        HandSynergy::LayerRelease
+    };
+    LayerTrajectory {
+        target_ee: ee,
+        target_hand: hands,
+    }
+}
+
+fn layer_approach_trajectory(
+    active: &ActiveSkill,
+    elapsed_ms: u64,
+) -> LayerTrajectory {
+    let SkillParams::ApproachLayer {
+        stabilizer, turner, ..
+    } = &active.goal.params
+    else {
+        return LayerTrajectory {
+            target_ee: [None, None],
+            target_hand: [HandSynergy::Open; 2],
+        };
+    };
+    let cube = active.start_cube_position_m;
+    let cradle = active.start_ee_poses[stabilizer.index()]
+        .unwrap_or_else(|| layer_cradle_pose(cube, *stabilizer));
+    let high = layer_side_stage_pose(cube, *turner, LAYER_SIDE_HIGH_OFFSET_M);
+    let start = active.start_ee_poses[turner.index()].unwrap_or(high);
+    let target = layer_phase_pose(
+        active,
+        *turner,
+        start,
+        &[(LAYER_APPROACH_MS, high)],
+        elapsed_ms,
+    );
+    let mut ee = [None, None];
+    ee[stabilizer.index()] = Some(cradle);
+    ee[turner.index()] = Some(target);
+    let mut hands = [HandSynergy::Open; 2];
+    hands[stabilizer.index()] = HandSynergy::Cradle;
+    hands[turner.index()] = HandSynergy::PinchOpen;
+    LayerTrajectory {
+        target_ee: ee,
+        target_hand: hands,
+    }
+}
+
+fn layer_grasp_trajectory(
+    active: &ActiveSkill,
+    elapsed_ms: u64,
+) -> LayerTrajectory {
+    let SkillParams::GraspLayer {
+        stabilizer, turner, ..
+    } = &active.goal.params
+    else {
+        return LayerTrajectory {
+            target_ee: [None, None],
+            target_hand: [HandSynergy::Open; 2],
+        };
+    };
+    let cube = active.start_cube_position_m;
+    let cradle = layer_cradle_pose(cube, *stabilizer);
+    let open_low =
+        layer_side_stage_pose(cube, *turner, LAYER_SIDE_TURNER_Z_OFFSET_M);
+    let close_low = layer_side_turner_pose(cube, *turner, 0.0);
+    let start = active.start_ee_poses[turner.index()].unwrap_or(open_low);
+    let translate_end = LAYER_GRASP_DESCEND_MS + LAYER_GRASP_TRANSLATE_MS;
+    let target = layer_phase_pose(
+        active,
+        *turner,
+        start,
+        &[
+            (LAYER_GRASP_DESCEND_MS, open_low),
+            (translate_end, close_low),
+            (LAYER_GRASP_COMPLETE_MS, close_low),
+        ],
+        elapsed_ms,
+    );
+    let mut ee = [None, None];
+    ee[stabilizer.index()] = Some(cradle);
+    ee[turner.index()] = Some(target);
+    let mut hands = [HandSynergy::Open; 2];
+    hands[stabilizer.index()] = HandSynergy::Cradle;
+    hands[turner.index()] = if elapsed_ms < translate_end {
+        HandSynergy::PinchOpen
+    } else {
+        HandSynergy::Pinch
+    };
+    LayerTrajectory {
+        target_ee: ee,
+        target_hand: hands,
+    }
+}
+
+fn layer_rotate_trajectory(
+    active: &ActiveSkill,
+    elapsed_ms: u64,
+) -> LayerTrajectory {
+    let SkillParams::RotateLayer {
+        stabilizer,
+        turner,
+        angle_deg,
+        ..
+    } = &active.goal.params
+    else {
+        return LayerTrajectory {
+            target_ee: [None, None],
+            target_hand: [HandSynergy::Open; 2],
+        };
+    };
+    let cube = active.start_cube_position_m;
+    let cradle = active.start_ee_poses[stabilizer.index()]
+        .unwrap_or_else(|| layer_cradle_pose(cube, *stabilizer));
+    let fraction = (elapsed_ms as f64 / LAYER_ROTATE_MS as f64).clamp(0.0, 1.0);
+    let angle = f64::from(*angle_deg).to_radians() * fraction;
+    let target = layer_side_turner_pose(cube, *turner, angle);
+    let mut ee = [None, None];
+    ee[stabilizer.index()] = Some(cradle);
+    ee[turner.index()] = Some(target);
+    let mut hands = [HandSynergy::Open; 2];
+    hands[stabilizer.index()] = HandSynergy::Cradle;
+    hands[turner.index()] = HandSynergy::Pinch;
+    LayerTrajectory {
+        target_ee: ee,
+        target_hand: hands,
+    }
+}
+
+fn layer_release_trajectory(
+    active: &ActiveSkill,
+    elapsed_ms: u64,
+) -> LayerTrajectory {
+    let SkillParams::ReleaseLayer { stabilizer, turner } = &active.goal.params
+    else {
+        return LayerTrajectory {
+            target_ee: [None, None],
+            target_hand: [HandSynergy::Open; 2],
+        };
+    };
+    let cube = active.start_cube_position_m;
+    let cradle = active.start_ee_poses[stabilizer.index()]
+        .unwrap_or_else(|| layer_cradle_pose(cube, *stabilizer));
+    let clear = layer_clear_pose(cube, *turner);
+    let start = active.start_ee_poses[turner.index()].unwrap_or(clear);
+    let target = layer_phase_pose(
+        active,
+        *turner,
+        start,
+        &[(LAYER_RELEASE_MS, clear)],
+        elapsed_ms,
+    );
+    let mut ee = [None, None];
+    ee[stabilizer.index()] = Some(cradle);
+    ee[turner.index()] = Some(target);
+    let mut hands = [HandSynergy::Open; 2];
+    hands[stabilizer.index()] = HandSynergy::Cradle;
+    hands[turner.index()] = HandSynergy::LayerRelease;
+    LayerTrajectory {
+        target_ee: ee,
+        target_hand: hands,
+    }
+}
+
+fn layer_verify_trajectory(
+    active: &ActiveSkill,
+    _elapsed_ms: u64,
+) -> LayerTrajectory {
+    let SkillParams::VerifyLayer {
+        stabilizer, turner, ..
+    } = &active.goal.params
+    else {
+        return LayerTrajectory {
+            target_ee: [None, None],
+            target_hand: [HandSynergy::Open; 2],
+        };
+    };
+    let cube = active.start_cube_position_m;
+    let cradle = active.start_ee_poses[stabilizer.index()]
+        .unwrap_or_else(|| layer_cradle_pose(cube, *stabilizer));
+    let mut ee = [None, None];
+    ee[stabilizer.index()] = Some(cradle);
+    ee[turner.index()] = active.start_ee_poses[turner.index()];
+    let mut hands = [HandSynergy::Open; 2];
+    hands[stabilizer.index()] = HandSynergy::Cradle;
+    hands[turner.index()] = HandSynergy::Open;
+    LayerTrajectory {
+        target_ee: ee,
+        target_hand: hands,
+    }
+}
+
+fn rotate_z(vector: [f64; 3], angle_rad: f64) -> [f64; 3] {
+    let (sin, cos) = angle_rad.sin_cos();
+    [
+        vector[0] * cos - vector[1] * sin,
+        vector[0] * sin + vector[1] * cos,
+        vector[2],
+    ]
+}
+
 fn policy_targets_for(
     active: &ActiveSkill,
     elapsed_ms: u64,
@@ -2135,6 +2730,30 @@ fn policy_targets_for(
         }
         SkillKind::PlaceCube => {
             let trajectory = place_cube_trajectory(active, elapsed_ms);
+            (trajectory.target_ee, trajectory.target_hand)
+        }
+        SkillKind::Stabilize => {
+            let trajectory = layer_stabilize_trajectory(active, elapsed_ms);
+            (trajectory.target_ee, trajectory.target_hand)
+        }
+        SkillKind::ApproachLayer => {
+            let trajectory = layer_approach_trajectory(active, elapsed_ms);
+            (trajectory.target_ee, trajectory.target_hand)
+        }
+        SkillKind::GraspLayer => {
+            let trajectory = layer_grasp_trajectory(active, elapsed_ms);
+            (trajectory.target_ee, trajectory.target_hand)
+        }
+        SkillKind::RotateLayer => {
+            let trajectory = layer_rotate_trajectory(active, elapsed_ms);
+            (trajectory.target_ee, trajectory.target_hand)
+        }
+        SkillKind::ReleaseLayer => {
+            let trajectory = layer_release_trajectory(active, elapsed_ms);
+            (trajectory.target_ee, trajectory.target_hand)
+        }
+        SkillKind::VerifyLayer => {
+            let trajectory = layer_verify_trajectory(active, elapsed_ms);
             (trajectory.target_ee, trajectory.target_hand)
         }
         _ => policy_targets(&active.goal.params),
@@ -2169,28 +2788,28 @@ fn policy_targets(
         SkillParams::ApproachLayer {
             stabilizer, turner, ..
         } => {
-            hands[stabilizer.index()] = HandSynergy::Power;
+            hands[stabilizer.index()] = HandSynergy::Cradle;
             hands[turner.index()] = HandSynergy::Pad;
         }
         SkillParams::GraspLayer {
             stabilizer, turner, ..
         } => {
-            hands[stabilizer.index()] = HandSynergy::Power;
+            hands[stabilizer.index()] = HandSynergy::Cradle;
             hands[turner.index()] = HandSynergy::Pinch;
         }
         SkillParams::RotateLayer {
             stabilizer, turner, ..
         } => {
-            hands[stabilizer.index()] = HandSynergy::Power;
+            hands[stabilizer.index()] = HandSynergy::Cradle;
             hands[turner.index()] = HandSynergy::Hook;
         }
         SkillParams::ReleaseLayer { stabilizer, turner } => {
-            hands[stabilizer.index()] = HandSynergy::Power;
+            hands[stabilizer.index()] = HandSynergy::Cradle;
             hands[turner.index()] = HandSynergy::Open;
         }
         SkillParams::VerifyLayer { .. } => {}
         SkillParams::ReorientCube { stabilizer, .. } => {
-            hands[stabilizer.index()] = HandSynergy::Power;
+            hands[stabilizer.index()] = HandSynergy::Cradle;
             hands[stabilizer.opposite().index()] = HandSynergy::Pinch;
         }
         SkillParams::PlaceCube { .. } => {}
@@ -2244,6 +2863,51 @@ fn side_cube_contact_count(snapshot: &StateSnapshot, side: ArmSide) -> usize {
         .iter()
         .filter(|contact| contact_involves_side_and_cube(contact, side))
         .count()
+}
+
+fn side_lower_layer_contact_count(
+    snapshot: &StateSnapshot,
+    side: ArmSide,
+    cube_center_z_m: f64,
+) -> usize {
+    let seam_z =
+        cube_center_z_m + LAYER_TOP_SEAM_OFFSET_M - LAYER_CONTACT_Z_MARGIN_M;
+    snapshot
+        .contacts
+        .iter()
+        .filter(|contact| {
+            contact_involves_side_and_cube(contact, side)
+                && contact.pos_m[2] <= seam_z
+        })
+        .count()
+}
+
+fn side_target_layer_contact_count(
+    snapshot: &StateSnapshot,
+    side: ArmSide,
+    cube_center_z_m: f64,
+) -> usize {
+    let seam_z =
+        cube_center_z_m + LAYER_TOP_SEAM_OFFSET_M - LAYER_CONTACT_Z_MARGIN_M;
+    snapshot
+        .contacts
+        .iter()
+        .filter(|contact| {
+            contact_involves_side_and_cube(contact, side)
+                && contact.pos_m[2] >= seam_z
+        })
+        .count()
+}
+
+fn quat_angle_between(left: [f64; 4], right: [f64; 4]) -> f64 {
+    let dot = left
+        .iter()
+        .zip(right.iter())
+        .map(|(left, right)| left * right)
+        .sum::<f64>()
+        .abs()
+        .clamp(0.0, 1.0);
+    2.0 * dot.acos()
 }
 
 fn cube_pose_is_axis_aligned_upright(quaternion: [f64; 4]) -> bool {
@@ -3124,6 +3788,17 @@ mod tests {
             face: Some(Face::U),
             angle_rad: 0.3,
         }];
+        initial.contacts.push(ContactSummary {
+            body1: Some("left_hand".to_owned()),
+            body2: Some("core".to_owned()),
+            geom1: Some("left_thumb_pad".to_owned()),
+            geom2: Some("core_col".to_owned()),
+            dist_m: 0.0,
+            pos_m: [0.0, -0.12, 0.03],
+            normal: [1.0, 0.0, 0.0],
+            normal_force_n: 1.0,
+            total_force_n: 1.0,
+        });
         let orientation = CubeOrientation {
             top: crate::deepseek::protocol::StickerColor::White,
             front: crate::deepseek::protocol::StickerColor::Green,
@@ -3161,6 +3836,8 @@ mod tests {
                     id: 76,
                     skill: SkillKind::VerifyLayer,
                     params: SkillParams::VerifyLayer {
+                        stabilizer: ArmSide::Left,
+                        turner: ArmSide::Right,
                         face: Face::U,
                         orientation,
                         expected_angle_deg: 90,

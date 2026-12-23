@@ -2,7 +2,10 @@ use std::path::{Path, PathBuf};
 
 use simbot_core::{
     config::ConfigBundle,
-    contracts::{ArmSide, SkillGoal, SkillKind, SkillParams},
+    contracts::{ArmSide, SkillGoal, SkillKind, SkillParams, SkillStatus},
+    deepseek::protocol::{
+        CubeOrientation, Face, StickerColor as ProtocolColor,
+    },
     telemetry::TickMode,
 };
 use simbot_sim::{
@@ -470,58 +473,392 @@ fn runtime_place_cube_restores_table_support_for_both_hands() {
     }
 }
 
-fn debug_layer_pinch_targets(side: ArmSide) -> simbot_core::hands::HandTargets {
-    use simbot_core::hands::{synergy_targets};
-    use simbot_core::contracts::HandSynergy;
-    let pinch = synergy_targets(side, HandSynergy::Pinch);
-    let brace = synergy_targets(side, HandSynergy::Brace);
-    simbot_core::hands::HandTargets { index: brace.index, middle: brace.middle, ring: brace.ring, ..pinch }
+#[test]
+#[ignore = "M5 blocker: palm-cradle handoff traps the thumb and collides with the turner"]
+fn runtime_top_layer_turn_with_lower_anchor_rotates_only_u_layer() {
+    let config = ConfigBundle::load_from_dir(&workspace_root().join("configs"))
+        .expect("configs");
+    for (trial, roles) in [
+        (ArmSide::Left, ArmSide::Right),
+        (ArmSide::Right, ArmSide::Left),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let (stabilizer, turner) = roles;
+        let mut runtime =
+            ControlRuntime::load(robot_scene(), 120 + trial as u64, &config)
+                .expect("runtime");
+        let start = runtime.snapshot();
+        let start_cube = start.cube.position_m;
+        let start_facelets =
+            extract_facelets(runtime.world()).expect("start oracle");
+        assert!(start_facelets.is_solved());
+        let orientation = CubeOrientation {
+            top: ProtocolColor::White,
+            front: ProtocolColor::Green,
+            right: ProtocolColor::Red,
+        };
+        let goal = |id, skill, params, ttl_ms| SkillGoal {
+            id,
+            skill,
+            params,
+            ttl_ms,
+        };
+        let goals = vec![
+            goal(
+                1000 + trial as u64 * 10,
+                SkillKind::PickCube,
+                SkillParams::PickCube {
+                    side: ArmSide::Right,
+                    lift_height_m: 0.14,
+                },
+                60_000,
+            ),
+            goal(
+                1001 + trial as u64 * 10,
+                SkillKind::Stabilize,
+                SkillParams::Stabilize {
+                    side: stabilizer,
+                    face: Face::U,
+                },
+                60_000,
+            ),
+            goal(
+                1002 + trial as u64 * 10,
+                SkillKind::ApproachLayer,
+                SkillParams::ApproachLayer {
+                    stabilizer,
+                    turner,
+                    face: Face::U,
+                    orientation,
+                },
+                60_000,
+            ),
+            goal(
+                1003 + trial as u64 * 10,
+                SkillKind::GraspLayer,
+                SkillParams::GraspLayer {
+                    stabilizer,
+                    turner,
+                    face: Face::U,
+                },
+                60_000,
+            ),
+            goal(
+                1004 + trial as u64 * 10,
+                SkillKind::RotateLayer,
+                SkillParams::RotateLayer {
+                    stabilizer,
+                    turner,
+                    face: Face::U,
+                    angle_deg: -90,
+                    orientation,
+                },
+                60_000,
+            ),
+            goal(
+                1005 + trial as u64 * 10,
+                SkillKind::ReleaseLayer,
+                SkillParams::ReleaseLayer { stabilizer, turner },
+                60_000,
+            ),
+            goal(
+                1006 + trial as u64 * 10,
+                SkillKind::VerifyLayer,
+                SkillParams::VerifyLayer {
+                    stabilizer,
+                    turner,
+                    face: Face::U,
+                    orientation,
+                    expected_angle_deg: -90,
+                },
+                60_000,
+            ),
+        ];
+        let report = runtime
+            .run_goals(
+                goals,
+                ControlRunOptions::until_idle(TickMode::Headless, 3_000),
+            )
+            .expect("layer turn run");
+        let final_snapshot = runtime.snapshot();
+        println!(
+            "{roles:?}: passed={} ticks={} faults={:?} pz={:?} cube={:?}",
+            report.passed,
+            report.ticks,
+            report.safety_faults,
+            final_snapshot.hinge_angle_rad(Face::U),
+            final_snapshot.cube.position_m,
+        );
+        if let Ok(facelets) = extract_facelets(runtime.world()) {
+            println!("final facelets: {:#?}", facelets.to_rows());
+        }
+        println!("left ee={:?}", final_snapshot.end_effector(0));
+        println!("right ee={:?}", final_snapshot.end_effector(1));
+        for contact in &final_snapshot.contacts {
+            let hand = contact
+                .body1
+                .as_deref()
+                .unwrap_or("")
+                .starts_with("left_")
+                || contact.body2.as_deref().unwrap_or("").starts_with("left_")
+                || contact.body1.as_deref().unwrap_or("").starts_with("right_")
+                || contact.body2.as_deref().unwrap_or("").starts_with("right_");
+            if hand {
+                println!(
+                    "contact {:?}/{:?} geom {:?}/{:?} z={:.4} f={:.3}",
+                    contact.body1,
+                    contact.body2,
+                    contact.geom1,
+                    contact.geom2,
+                    contact.pos_m[2],
+                    contact.total_force_n
+                );
+            }
+        }
+        for event in &report.skill_events {
+            if event.status == SkillStatus::Failed
+                || event.status == SkillStatus::Rejected
+            {
+                println!("event: {event:#?}");
+            }
+        }
+        println!(
+            "max_force={:.3} max_pen={:.6} cube_drift={:?}",
+            report.max_contact_force_n,
+            report.max_penetration_m,
+            [
+                final_snapshot.cube.position_m[0] - start_cube[0],
+                final_snapshot.cube.position_m[1] - start_cube[1],
+                final_snapshot.cube.position_m[2] - start_cube[2],
+            ]
+        );
+
+        assert!(report.passed, "{roles:?}: {report:#?}");
+        assert_eq!(report.completed_goals, 7);
+        assert_eq!(report.failed_goals, 0);
+        assert_eq!(report.rejected_goals, 0);
+        assert!(report.safety_faults.is_empty());
+        assert!(report.runtime_audit_passed);
+        assert!(report.all_finite);
+        assert_eq!(report.cube_actuators, 0);
+        assert_eq!(report.environment_actuators, 0);
+        assert_eq!(report.qpos_writes, 0);
+        assert_eq!(report.qvel_writes, 0);
+        assert_eq!(report.control_writes, report.ticks as u64);
+        assert!(
+            report.max_contact_force_n
+                <= config.control.safety.blocked_contact_force_n
+        );
+        assert!(
+            report.max_penetration_m <= config.control.safety.max_penetration_m
+        );
+
+        let pz = final_snapshot.hinge_angle_rad(Face::U).expect("U hinge");
+        assert!(
+            (pz.to_degrees() + 90.0).abs() < 3.0,
+            "{roles:?}: U hinge {:.3} deg",
+            pz.to_degrees()
+        );
+        for hinge in &final_snapshot.cube.hinge_angles {
+            if hinge.face != Some(Face::U) {
+                assert!(
+                    hinge.angle_rad.to_degrees().abs() < 2.0,
+                    "{roles:?}: unexpected hinge {} at {:.3} deg",
+                    hinge.name,
+                    hinge.angle_rad.to_degrees()
+                );
+            }
+        }
+        let core_rotation = 2.0
+            * final_snapshot
+                .cube
+                .orientation_quat
+                .iter()
+                .zip(start.cube.orientation_quat.iter())
+                .map(|(left, right)| left * right)
+                .sum::<f64>()
+                .abs()
+                .clamp(0.0, 1.0)
+                .acos();
+        assert!(
+            core_rotation.to_degrees() < 3.0,
+            "{roles:?}: cube core rotated {:.3} deg",
+            core_rotation.to_degrees()
+        );
+        assert!(
+            final_snapshot.cube_speed_m_s() <= 0.05,
+            "{roles:?}: cube speed {}",
+            final_snapshot.cube_speed_m_s()
+        );
+        for axis in 0..3 {
+            assert!(
+                (final_snapshot.cube.position_m[axis] - start_cube[axis]).abs()
+                    < 0.005,
+                "{roles:?}: axis {axis} drift {:?}",
+                final_snapshot.cube.position_m
+            );
+        }
+        let facelets = extract_facelets(runtime.world()).expect("final oracle");
+        assert_eq!(
+            facelets.to_rows(),
+            expected_u_clockwise_turn(),
+            "{roles:?}: oracle mismatch"
+        );
+    }
+}
+
+fn expected_u_clockwise_turn() -> [[[char; 3]; 3]; 6] {
+    [
+        [['W', 'W', 'W'], ['W', 'W', 'W'], ['W', 'W', 'W']],
+        [['B', 'B', 'B'], ['R', 'R', 'R'], ['R', 'R', 'R']],
+        [['R', 'R', 'R'], ['G', 'G', 'G'], ['G', 'G', 'G']],
+        [['Y', 'Y', 'Y'], ['Y', 'Y', 'Y'], ['Y', 'Y', 'Y']],
+        [['G', 'G', 'G'], ['O', 'O', 'O'], ['O', 'O', 'O']],
+        [['O', 'O', 'O'], ['B', 'B', 'B'], ['B', 'B', 'B']],
+    ]
 }
 
 #[test]
-fn debug_probe_layer_pinch_contacts() {
-    use simbot_core::{contracts::HandSynergy, hands::synergy_targets};
-    use simbot_sim::{ArmKinematics, PalmTarget, World};
-    let mut world = World::load_scene(robot_scene(), 88).unwrap();
-    let kinematics = ArmKinematics::from_model(world.model()).unwrap();
-    let start = world.snapshot().cube.position_m;
-    world.apply_home_controls();
-    let set_hand_targets=|w:&mut World,s:ArmSide,t:simbot_core::hands::HandTargets|{
-        for (finger,target) in [("index",t.index),("middle",t.middle),("ring",t.ring),("pinky",t.pinky)] {
-            for (j,v) in [("mcp",target.mcp_rad),("pip",target.pip_rad),("dip",target.dip_rad)] {w.set_actuator(&format!("{}_{finger}_{j}",s.as_str()),v).unwrap();}
-        }
-        for (j,v) in [("thumb_opposition",t.thumb_opposition_rad),("thumb_flexion",t.thumb_flexion_rad),("thumb_mcp",t.thumb_mcp_rad),("thumb_ip",t.thumb_ip_rad)] {w.set_actuator(&format!("{}_thumb_{j}",s.as_str()).replace("thumb_thumb","thumb"),v).unwrap();}
+#[ignore = "M5 blocker: palm-cradle handoff traps the thumb before a stable hold"]
+fn runtime_pick_then_cradle_and_stage_top_turner() {
+    let config = ConfigBundle::load_from_dir(&workspace_root().join("configs"))
+        .expect("configs");
+    let mut runtime =
+        ControlRuntime::load(robot_scene(), 140, &config).expect("runtime");
+    let start = runtime.snapshot();
+    let start_cube = start.cube.position_m;
+    let start_facelets =
+        extract_facelets(runtime.world()).expect("start oracle");
+    assert!(start_facelets.is_solved());
+    let orientation = CubeOrientation {
+        top: ProtocolColor::White,
+        front: ProtocolColor::Green,
+        right: ProtocolColor::Red,
     };
-    // above, set arms only; use a tucked-open-ish hand: layer pinch closed is safe high.
-    let set_arm=|w:&mut World,s:ArmSide,q:&[f64;7]|{let p=s.as_str(); for(n,v) in [format!("{p}_arm_shoulder_yaw"),format!("{p}_arm_shoulder_pitch"),format!("{p}_arm_shoulder_roll"),format!("{p}_arm_elbow"),format!("{p}_arm_forearm_roll"),format!("{p}_arm_wrist_pitch"),format!("{p}_arm_wrist_roll")].into_iter().zip(q.iter()){w.set_actuator(&n,*v).unwrap();}};
-    let left_high=PalmTarget{name:"lh",position_m:[start[0],start[1]-0.075,start[2]+0.15],palm_normal:[0.0,1.0,0.0],finger_direction:[0.0,0.0,-1.0]};
-    let right_high=PalmTarget{name:"rh",position_m:[start[0]+0.075,start[1],start[2]+0.15],palm_normal:[-1.0,0.0,0.0],finger_direction:[0.0,0.0,-1.0]};
-    let mut lq=kinematics.solve_ik(ArmSide::Left,&left_high,None).unwrap().joint_positions_rad;
-    let mut rq=kinematics.solve_ik(ArmSide::Right,&right_high,None).unwrap().joint_positions_rad;
-    set_arm(&mut world,ArmSide::Left,&lq); set_arm(&mut world,ArmSide::Right,&rq);
-    set_hand_targets(&mut world,ArmSide::Left,debug_layer_pinch_targets(ArmSide::Left));
-    set_hand_targets(&mut world,ArmSide::Right,debug_layer_pinch_targets(ArmSide::Right));
-    world.step_n(1000);
-    let left_low=PalmTarget{position_m:[start[0],start[1]-0.075,start[2]+0.006],..left_high};
-    let right_low=PalmTarget{position_m:[start[0]+0.075,start[1],start[2]+0.025],..right_high};
-    lq=kinematics.solve_ik(ArmSide::Left,&left_low,Some(lq)).unwrap().joint_positions_rad;
-    rq=kinematics.solve_ik(ArmSide::Right,&right_low,Some(rq)).unwrap().joint_positions_rad;
-    set_arm(&mut world,ArmSide::Left,&lq); set_arm(&mut world,ArmSide::Right,&rq);
-    world.step_n(1200);
-    let before=world.snapshot();
-    let pz=|w:&World|w.hinge_angles_rad().into_iter().find(|h|h.name=="pZ").unwrap().angle_rad;
-    println!("before turn pz={:.3} cube={:?} contacts:",pz(&world).to_degrees(),before.cube.position_m);
-    for c in &before.contacts {let h=c.body1.as_deref().unwrap_or("").starts_with("left_")||c.body2.as_deref().unwrap_or("").starts_with("left_")||c.body1.as_deref().unwrap_or("").starts_with("right_")||c.body2.as_deref().unwrap_or("").starts_with("right_"); if h{println!("  {:?}/{:?} {:?}/{:?} z={:.4} f={:.3}",c.body1,c.body2,c.geom1,c.geom2,c.pos_m[2],c.total_force_n);}}
-    for step in 1..=90 {
-        let angle=-(step as f64).to_radians();
-        let normal=[-angle.cos(), angle.sin(), 0.0];
-        let target=PalmTarget{palm_normal:normal,..right_low};
-        rq=kinematics.solve_ik(ArmSide::Right,&target,Some(rq)).unwrap().joint_positions_rad;
-        set_arm(&mut world,ArmSide::Right,&rq);
-        world.step_n(20);
-        if step%30==0 {println!("step {step}: pz={:.3} core_quat={:?} cube={:?}",pz(&world).to_degrees(),world.snapshot().cube.orientation_quat,world.snapshot().cube.position_m);}
-    }
-    world.step_n(500);
-    let after=world.snapshot();
-    println!("after pz={:.3} core_quat={:?} cube={:?} cubelet={:.3} maxforce={:.3} maxpen={:.6}",pz(&world).to_degrees(),after.cube.orientation_quat,after.cube.position_m,world.max_cubelet_rotation_rad().to_degrees(),after.max_contact_force_n,after.max_penetration_m);
+    let goals = vec![
+        SkillGoal {
+            id: 1399,
+            skill: SkillKind::PickCube,
+            params: SkillParams::PickCube {
+                side: ArmSide::Right,
+                lift_height_m: 0.14,
+            },
+            ttl_ms: 60_000,
+        },
+        SkillGoal {
+            id: 1400,
+            skill: SkillKind::Stabilize,
+            params: SkillParams::Stabilize {
+                side: ArmSide::Left,
+                face: Face::U,
+            },
+            ttl_ms: 60_000,
+        },
+        SkillGoal {
+            id: 1401,
+            skill: SkillKind::ApproachLayer,
+            params: SkillParams::ApproachLayer {
+                stabilizer: ArmSide::Left,
+                turner: ArmSide::Right,
+                face: Face::U,
+                orientation,
+            },
+            ttl_ms: 60_000,
+        },
+    ];
+    let report = runtime
+        .run_goals(goals, ControlRunOptions::ticks(TickMode::Headless, 800))
+        .expect("cradle setup run");
+    let snapshot = runtime.snapshot();
+
+    assert!(report.passed, "{report:#?}");
+    assert_eq!(report.completed_goals, 3);
+    assert_eq!(report.failed_goals, 0);
+    assert_eq!(report.rejected_goals, 0);
+    assert!(report.safety_faults.is_empty());
+    assert!(report.runtime_audit_passed);
+    assert!(report.all_finite);
+    assert_eq!(report.cube_actuators, 0);
+    assert_eq!(report.environment_actuators, 0);
+    assert_eq!(report.qpos_writes, 0);
+    assert_eq!(report.qvel_writes, 0);
+    assert!(
+        report.max_contact_force_n
+            <= config.control.safety.blocked_contact_force_n
+    );
+    assert!(
+        report.max_penetration_m <= config.control.safety.max_penetration_m
+    );
+
+    let seam_z = snapshot.cube.position_m[2] + 0.0095;
+    let hand_cube_contacts = |side: ArmSide| {
+        let prefix = side.as_str();
+        snapshot
+            .contacts
+            .iter()
+            .filter(|contact| {
+                let hand = |body: &Option<String>| {
+                    body.as_deref().is_some_and(|name| name.starts_with(prefix))
+                };
+                let cube = |body: &Option<String>| {
+                    body.as_deref().is_some_and(is_cube_body)
+                };
+                (hand(&contact.body1) && cube(&contact.body2))
+                    || (hand(&contact.body2) && cube(&contact.body1))
+            })
+            .collect::<Vec<_>>()
+    };
+    let left_contacts = hand_cube_contacts(ArmSide::Left);
+    let right_contacts = hand_cube_contacts(ArmSide::Right);
+    println!(
+        "cradle setup: ticks={} max_force={:.3} N max_pen={:.3} mm left_contacts={} right_contacts={} cube={:?}",
+        report.ticks,
+        report.max_contact_force_n,
+        report.max_penetration_m * 1000.0,
+        left_contacts.len(),
+        right_contacts.len(),
+        snapshot.cube.position_m,
+    );
+    assert!(
+        left_contacts.len() >= 2,
+        "left hand did not cradle the cube: {left_contacts:#?}"
+    );
+    assert!(
+        left_contacts
+            .iter()
+            .all(|contact| contact.pos_m[2] <= seam_z + 0.003),
+        "left hand touched the target layer: {left_contacts:#?}"
+    );
+    assert_eq!(
+        right_contacts.len(),
+        0,
+        "right hand still touched the cube after transfer: {right_contacts:#?}"
+    );
+    assert!(
+        snapshot.contacts.iter().all(|contact| {
+            let left = |body: &Option<String>| {
+                body.as_deref()
+                    .is_some_and(|name| name.starts_with("left_"))
+            };
+            let right = |body: &Option<String>| {
+                body.as_deref()
+                    .is_some_and(|name| name.starts_with("right_"))
+            };
+            !((left(&contact.body1) && right(&contact.body2))
+                || (right(&contact.body1) && left(&contact.body2)))
+        }),
+        "left/right hands collided during cradle transfer"
+    );
+
+    assert!(
+        snapshot.cube.position_m[2] >= start_cube[2] + 0.07,
+        "cube was not lifted into the cradle: {start_cube:?} -> {:?}",
+        snapshot.cube.position_m
+    );
+    assert!(snapshot.cube_speed_m_s() <= 0.05);
+    assert!(snapshot.cube_angular_speed_rad_s() <= 0.20);
+    let facelets = extract_facelets(runtime.world()).expect("final oracle");
+    assert!(facelets.is_solved(), "cradle setup changed the cube state");
 }

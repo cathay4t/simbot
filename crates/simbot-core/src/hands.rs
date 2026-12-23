@@ -102,7 +102,7 @@ pub fn synergy_targets(_side: ArmSide, synergy: HandSynergy) -> HandTargets {
                 pip_rad: 0.50,
                 dip_rad: 0.55,
             },
-            thumb_opposition_rad: -0.75,
+            thumb_opposition_rad: -0.72,
             thumb_flexion_rad: 0.05,
             thumb_mcp_rad: 1.30,
             thumb_ip_rad: 1.05,
@@ -195,6 +195,79 @@ pub fn synergy_targets(_side: ArmSide, synergy: HandSynergy) -> HandTargets {
             thumb_mcp_rad: 0.26,
             thumb_ip_rad: 0.18,
         },
+        HandSynergy::Cradle => HandTargets {
+            // Palm-up support for the lower two layers. The thumb stays
+            // slightly clear of its hard stop while the fingers form a
+            // shallow cup around the cube.
+            index: FingerTarget {
+                mcp_rad: 0.52,
+                pip_rad: 0.62,
+                dip_rad: 0.38,
+            },
+            middle: FingerTarget {
+                mcp_rad: 0.56,
+                pip_rad: 0.66,
+                dip_rad: 0.40,
+            },
+            ring: FingerTarget {
+                mcp_rad: 0.54,
+                pip_rad: 0.64,
+                dip_rad: 0.38,
+            },
+            pinky: FingerTarget {
+                mcp_rad: 0.48,
+                pip_rad: 0.58,
+                dip_rad: 0.34,
+            },
+            thumb_opposition_rad: 0.0,
+            thumb_flexion_rad: 0.0,
+            thumb_mcp_rad: 0.06,
+            thumb_ip_rad: 0.06,
+        },
+        HandSynergy::LayerPinch => HandTargets {
+            // The thumb and outer finger grip opposite layer faces while
+            // the other three digits curl clear of the cube and table.
+            index: FingerTarget {
+                mcp_rad: 1.28,
+                pip_rad: 0.50,
+                dip_rad: 0.55,
+            },
+            middle: FingerTarget {
+                mcp_rad: 1.28,
+                pip_rad: 0.50,
+                dip_rad: 0.55,
+            },
+            ring: FingerTarget {
+                mcp_rad: 1.28,
+                pip_rad: 0.50,
+                dip_rad: 0.55,
+            },
+            pinky: FingerTarget {
+                mcp_rad: 1.28,
+                pip_rad: 0.50,
+                dip_rad: 0.55,
+            },
+            thumb_opposition_rad: -0.10,
+            thumb_flexion_rad: 0.25,
+            thumb_mcp_rad: 1.20,
+            thumb_ip_rad: 1.25,
+        },
+        HandSynergy::LayerRelease => HandTargets {
+            // Gentle partial release from a layer pinch; the other digits
+            // stay extended and clear while the grip loosens.
+            index: OPEN,
+            middle: OPEN,
+            ring: OPEN,
+            pinky: FingerTarget {
+                mcp_rad: 1.10,
+                pip_rad: 0.42,
+                dip_rad: 0.45,
+            },
+            thumb_opposition_rad: -0.18,
+            thumb_flexion_rad: 0.20,
+            thumb_mcp_rad: 1.10,
+            thumb_ip_rad: 1.10,
+        },
     }
 }
 
@@ -243,6 +316,9 @@ mod tests {
                 HandSynergy::Comb,
                 HandSynergy::Hook,
                 HandSynergy::Pad,
+                HandSynergy::LayerPinch,
+                HandSynergy::LayerRelease,
+                HandSynergy::Cradle,
             ] {
                 let targets = synergy_joint_targets(side, synergy);
                 assert_eq!(targets.len(), 16);
