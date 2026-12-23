@@ -19,6 +19,8 @@ use crate::{
     state::StateSnapshot,
 };
 
+const CONTROL_RATE_MARGIN: f64 = 0.95;
+
 #[derive(Debug, Clone)]
 struct ActuatorSpec {
     name: String,
@@ -44,7 +46,8 @@ pub struct ScriptedPolicy {
 #[derive(Debug, Clone)]
 struct CachedIk {
     target: EndEffectorPose,
-    joint_positions_rad: [f64; 7],
+    goal_joint_positions_rad: [f64; 7],
+    command_joint_positions_rad: [f64; 7],
 }
 
 struct MeasuredVectors {
@@ -182,6 +185,25 @@ impl ScriptedPolicy {
         }
     }
 
+    /// Build a measured-pose idle command that preserves active hand targets.
+    pub fn hold_pose_command(
+        &self,
+        seq: u64,
+        skill_id: u64,
+        target_hand: [HandSynergy; 2],
+    ) -> PolicyCommand {
+        PolicyCommand {
+            seq,
+            skill_id,
+            phase: simbot_core::contracts::SkillPhase::Hold,
+            target_ee: [None, None],
+            target_hand,
+            desired_velocity: [0.0; 6],
+            ttl_ticks: 1,
+            paused: false,
+        }
+    }
+
     fn measured_vectors(
         &self,
         snapshot: &StateSnapshot,
@@ -244,12 +266,24 @@ impl ScriptedPolicy {
                 .as_ref()
                 .is_some_and(|cached| cached.target == target);
             let joint_positions = if cache_matches {
-                self.cached_ik[side.index()]
-                    .as_ref()
-                    .expect("cache exists")
-                    .joint_positions_rad
+                let cached = self.cached_ik[side.index()]
+                    .as_mut()
+                    .expect("cache exists");
+                let next = step_joint_target(
+                    cached.command_joint_positions_rad,
+                    cached.goal_joint_positions_rad,
+                    self.max_action_rate_rad_s
+                        * self.control_dt_s
+                        * CONTROL_RATE_MARGIN,
+                );
+                cached.command_joint_positions_rad = next;
+                next
             } else {
-                let initial = self.current_arm_pose(snapshot, side);
+                let measured_initial = self.current_arm_pose(snapshot, side);
+                let initial = self.cached_ik[side.index()]
+                    .as_ref()
+                    .map(|cached| cached.command_joint_positions_rad)
+                    .unwrap_or(measured_initial);
                 let palm_target = PalmTarget {
                     name: "scripted_policy",
                     position_m: target.position_m,
@@ -259,6 +293,13 @@ impl ScriptedPolicy {
                 let solution = self
                     .kinematics
                     .solve_ik(side, &palm_target, Some(initial))
+                    .or_else(|_| {
+                        self.kinematics.solve_ik(
+                            side,
+                            &palm_target,
+                            Some(measured_initial),
+                        )
+                    })
                     .map_err(|error| PolicyError::Ik(error.to_string()))?;
                 if self
                     .kinematics
@@ -269,11 +310,20 @@ impl ScriptedPolicy {
                         "{side:?} target leaves insufficient torso clearance"
                     )));
                 }
+                let goal = solution.joint_positions_rad;
+                let command = step_joint_target(
+                    initial,
+                    goal,
+                    self.max_action_rate_rad_s
+                        * self.control_dt_s
+                        * CONTROL_RATE_MARGIN,
+                );
                 self.cached_ik[side.index()] = Some(CachedIk {
                     target,
-                    joint_positions_rad: solution.joint_positions_rad,
+                    goal_joint_positions_rad: goal,
+                    command_joint_positions_rad: command,
                 });
-                solution.joint_positions_rad
+                command
             };
             let prefix = side.as_str();
             let names = [
@@ -316,6 +366,25 @@ impl ScriptedPolicy {
         }
         positions
     }
+}
+
+fn step_joint_target(
+    current: [f64; 7],
+    goal: [f64; 7],
+    max_step_rad: f64,
+) -> [f64; 7] {
+    let max_delta = current
+        .iter()
+        .zip(goal)
+        .map(|(current, goal)| (goal - current).abs())
+        .fold(0.0_f64, f64::max);
+    if max_delta <= max_step_rad || max_delta <= f64::EPSILON {
+        return goal;
+    }
+    let scale = max_step_rad / max_delta;
+    std::array::from_fn(|index| {
+        current[index] + (goal[index] - current[index]) * scale
+    })
 }
 
 impl Policy for ScriptedPolicy {
@@ -372,7 +441,7 @@ impl Policy for ScriptedPolicy {
             .as_ref()
             .map(|action| action.controls.as_slice())
             .or(self.last_controls.as_deref());
-        let max_delta = self.max_action_rate_rad_s * dt;
+        let max_delta = self.max_action_rate_rad_s * dt * CONTROL_RATE_MARGIN;
         let mut controls = Vec::with_capacity(self.actuators.len());
         let mut estimated_torques_nm = Vec::with_capacity(self.actuators.len());
         for (index, actuator) in self.actuators.iter().enumerate() {
@@ -493,7 +562,7 @@ mod tests {
         let mut policy =
             ScriptedPolicy::from_model(world.model(), &config, 0.02)
                 .expect("policy");
-        assert_eq!(policy.actuator_count(), 46);
+        assert_eq!(policy.actuator_count(), 48);
         let snapshot = world.snapshot();
         let home = policy.home_end_effectors();
         let command =
@@ -509,7 +578,7 @@ mod tests {
                 first_tick: true,
             })
             .expect("home inference");
-        assert_eq!(action.controls.len(), 46);
+        assert_eq!(action.controls.len(), 48);
         assert!(action.controls.iter().all(|value| value.is_finite()));
 
         let target = workspace_targets(ArmSide::Left)

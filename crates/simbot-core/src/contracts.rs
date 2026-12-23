@@ -59,10 +59,14 @@ impl ArmSide {
 pub enum HandSynergy {
     /// Fingers extended for approach and release.
     Open,
-    /// Thumb, index, and middle pads close on a layer or cube edge.
+    /// Opposed thumb and outer-finger pads close on a layer or cube edge.
     Pinch,
-    /// All fingers wrap around a held cube.
+    /// Wider opposed pinch used to approach a cube or layer before closing.
+    PinchOpen,
+    /// Four fingers curl around a held cube while the thumb braces alongside.
     Power,
+    /// Four aligned fingertips forming a vertical contact comb.
+    Comb,
     /// One or two fingers hook a layer while the palm stabilizes.
     Hook,
     /// Thumb/index pads present a stable touch face.
@@ -75,7 +79,9 @@ impl HandSynergy {
         match self {
             Self::Open => "open",
             Self::Pinch => "pinch",
+            Self::PinchOpen => "pinch_open",
             Self::Power => "power",
+            Self::Comb => "comb",
             Self::Hook => "hook",
             Self::Pad => "pad",
         }
@@ -244,6 +250,8 @@ pub enum SkillKind {
     HandClose,
     /// Safely bring a hand pad to the cube.
     TouchCube,
+    /// Grasp, lift, and securely hold the cube with one hand.
+    PickCube,
     /// Hold the cube with both hands.
     HoldCube,
     /// Stabilize the cube or opposite layer.
@@ -273,6 +281,7 @@ impl SkillKind {
             Self::HandOpen => "hand_open",
             Self::HandClose => "hand_close",
             Self::TouchCube => "touch_cube",
+            Self::PickCube => "pick_cube",
             Self::HoldCube => "hold_cube",
             Self::Stabilize => "stabilize",
             Self::ApproachLayer => "approach_layer",
@@ -285,13 +294,14 @@ impl SkillKind {
         }
     }
 
-    /// All skill kinds supported by the M4 manager.
-    pub const ALL: [SkillKind; 14] = [
+    /// All skill kinds supported by the M5 manager.
+    pub const ALL: [SkillKind; 15] = [
         Self::Home,
         Self::MoveEe,
         Self::HandOpen,
         Self::HandClose,
         Self::TouchCube,
+        Self::PickCube,
         Self::HoldCube,
         Self::Stabilize,
         Self::ApproachLayer,
@@ -347,6 +357,13 @@ pub enum SkillParams {
         side: ArmSide,
         /// Target palm pose.
         target: EndEffectorPose,
+    },
+    /// Pick up the cube from passive support.
+    PickCube {
+        /// Hand that performs the top grasp.
+        side: ArmSide,
+        /// Vertical lift from the measured starting cube center (m).
+        lift_height_m: f64,
     },
     /// Bimanual hold with explicit roles.
     HoldCube {

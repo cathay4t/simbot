@@ -7,15 +7,34 @@ the only source of vision observations and solve moves; this repository must
 never contain a local deterministic cube solver or local color-recognition
 fallback.
 
-Current milestone: **M4 - Control, safety, and skill framework**
-(implemented and verified 2026-12-22; M0 design-baseline acceptance remains
-tracked separately in [docs/milestones/M0.md](docs/milestones/M0.md)). M4 adds
-a fixed 50 Hz control loop, strict safety authority, skill state machine,
-deterministic command compiler, scripted IK/PD policy, hand synergies, and
-`simbot run` with safe robot primitives. It does **not** include physical face
-turns or grasping yet; those belong to M5. See
-[docs/milestones/M4.md](docs/milestones/M4.md) and
+Current milestone: **M5 - Two-handed physical face turns and reorientation**
+(in progress as of 2026-12-23; M0 design-baseline acceptance remains tracked
+separately in [docs/milestones/M0.md](docs/milestones/M0.md)). The production
+pad-grasp `pick_cube` skill is complete and verified through the 50 Hz control
+runtime and safety layer. Physical layer turns, slip recovery, held-cube
+six-view presentation, and the 18-move metrics matrix remain open. See
+[docs/milestones/M5.md](docs/milestones/M5.md) and
 [docs/design.md](docs/design.md).
+
+### M5 progress (2026-12-23)
+
+- The hand model is now 16 DoF per hand (48 robot actuators), with an
+  additional thumb base-flexion hinge, slimmer finger links, protruding
+  high-friction thumb/pinky pads, and calibrated `pinch_open`/`pinch`
+  synergies whose open-to-close path is self-collision free.
+- `SkillKind::PickCube` drives a measured, state-dependent sequence through
+  `SkillManager`, `ScriptedPolicy`, `SafetyLayer`, and `ControlRuntime`:
+  approach, pre-shape, descend, align, close, lift, and settled pad hold.
+- Both left- and right-hand runs pass through the full control runtime in 435
+  ticks (8.70 simulated seconds), lifting the cube about 74 mm with
+  `1.61/1.62 N` peak contact force and `0.068 mm` maximum penetration. The
+  final grasp has exactly two hand/cube contacts, both on rubber pad geoms,
+  with zero safety faults, zero qpos/qvel writes, and zero cube/environment
+  actuators.
+- This is not yet an accepted M5 solve: attempts to turn the top layer with a
+  single hand still yaw the whole cube, and a two-hand stabilizer/turner pose
+  has not yet produced an oracle-verified face permutation. No success-rate
+  or fixed-sequence claims are made yet.
 
 ## M4 highlights
 
@@ -61,20 +80,20 @@ turns or grasping yet; those belong to M5. See
   `touch_cube`, and `home`, reports tick telemetry and no-cheat evidence, and
   supports `--verify-replay` for byte-stable state-hash comparison.
 
-### M4 verified results (2026-12-22)
+### M4 safe primitives re-verified (2026-12-23, M5 hand model)
 
 - Headless `simbot run --verify-replay` completed all six safe-primitive goals
-  (covering five distinct primitive kinds) in 340 ticks (6.800 simulated
+  (covering five distinct primitive kinds) in 165 ticks (3.300 simulated
   seconds) with:
   - primary-run p50/p95/p99/max tick work of
-    `1.834/2.048/2.479/7.303 ms`; zero ticks exceeded the 20 ms budget;
+    `2.167/2.944/4.848/8.225 ms`; zero ticks exceeded the 20 ms budget;
   - final state hash
-    `56599bcae426c91a1fedf1fd868f59654bf8c1fb4328cd1d441529e46a1c0232`
+    `0f33545265c8ee01d4dd8f52c60e65a554c7e47671917615dfd70fb17672fc02`
     on both runs (`MATCH`), with no NaN/infinite state;
-  - maximum contact force 0.664 N, maximum penetration 0.229 mm, zero safety
+  - maximum contact force 1.693 N, maximum penetration 0.120 mm, zero safety
     faults, and zero failed/rejected skills;
   - runtime no-cheat audit pass: zero cube actuators, zero environment
-    actuators, zero `qpos`/`qvel` writes, and exactly 340 control-vector
+    actuators, zero `qpos`/`qvel` writes, and exactly 165 control-vector
     writes through `World::write_controls`.
 - Focused fault-injection tests cover NaN targets, out-of-range joint targets,
   excess torque/contact force/penetration, cube drop/velocity, action-rate and
@@ -86,7 +105,7 @@ turns or grasping yet; those belong to M5. See
 - The checked-in `simbot run --mode paced --idle-only --max-ticks 3`
   command reports deadline telemetry without sleeping beyond its three slots.
 - `CARGO_NET_OFFLINE=true scripts/check` passes formatting, clippy with
-  `-D warnings`, and the offline test suite (216 passed, 0 failed, 2 ignored).
+  `-D warnings`, and the offline test suite (223 passed, 0 failed, 2 ignored).
   Loopback socket tests remain explicitly ignored in the sandbox and pass when
   socket permission is available.
 
@@ -191,8 +210,8 @@ turns or grasping yet; those belong to M5. See
   records the DeepSeek capability probe.
 - M2 added the self-contained humanoid upper body under
   `assets/robots/simbot/`: fixed torso/pedestal, two custom 7-DoF arms, two
-  custom 15-DoF five-finger hands (`simbot_hand_v1`), 2-DoF neck/head, exactly
-  two 65 mm-baseline eye cameras (`eye_left`, `eye_right`), 46 bounded position
+  custom 16-DoF five-finger hands (`simbot_hand_v1`), 2-DoF neck/head, exactly
+  two 65 mm-baseline eye cameras (`eye_left`, `eye_right`), 48 bounded position
   actuators, model-derived arm IK reachability, smooth capsule/ellipsoid/sphere
   robot geometry, offscreen stereo capture via `simbot capture`, and an
   optional `microduck-rust-rl`-style MuJoCo viewer via `simbot view`. See
@@ -234,7 +253,7 @@ assets/
     scene.xml               M2 runtime scene, home keyframe, collision filters
     upper_body.xml          body, neck/head, eye cameras, materials, actuators
     arm_left.xml, arm_right.xml      custom 7-DoF arms
-    hand_left.xml, hand_right.xml    custom 15-DoF five-finger hands
+    hand_left.xml, hand_right.xml    custom 16-DoF five-finger hands
 crates/
   simbot-sim/               MuJoCo FFI, world/stepping, state, audit, oracle,
                             model-derived IK, control runtime, scripted policy,

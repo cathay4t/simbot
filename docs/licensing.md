@@ -44,7 +44,7 @@ Added in M2 (all project-owned, Apache-2.0):
 | Robot runtime scene (`assets/robots/simbot/scene.xml`) | Added in M2 | Project-owned, Apache-2.0 | Root `NOTICE`; includes the M1 cube scene and custom robot, defines home keyframe and collision filters |
 | Robot body, head, cameras, actuators (`assets/robots/simbot/upper_body.xml`) | Added in M2 | Project-owned, Apache-2.0 | Root `NOTICE`; no third-party assets |
 | Custom 7-DoF arms (`assets/robots/simbot/arm_left.xml`, `arm_right.xml`) | Added in M2 | Project-owned, Apache-2.0 | Root `NOTICE`; chosen as the design's custom fallback because no Menagerie checkout was available locally |
-| `simbot_hand_v1` five-finger hands (`assets/robots/simbot/hand_left.xml`, `hand_right.xml`) | Added in M2 | Project-owned, Apache-2.0 | Root `NOTICE`; 15 DoF each, including 3-joint opposable thumb and fingertip pads |
+| `simbot_hand_v1` five-finger hands (`assets/robots/simbot/hand_left.xml`, `hand_right.xml`) | Added in M2 | Project-owned, Apache-2.0 | Root `NOTICE`; 16 DoF each, including a 4-joint opposable thumb and fingertip pads |
 
 Added in M3 (project-owned code/data, no new vendored assets):
 

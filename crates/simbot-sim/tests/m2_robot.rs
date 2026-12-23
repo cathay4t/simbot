@@ -53,7 +53,7 @@ fn robot_scene_matches_m2_topology_and_no_cheat_contract() {
     assert_eq!(audit.non_cube_jointed_bodies, 0);
     assert_eq!(audit.cube_excludes, 12);
     assert_eq!(audit.table_bodies, vec!["floor", "table"]);
-    assert_eq!(audit.robot_actuators, 46);
+    assert_eq!(audit.robot_actuators, 48);
     assert_eq!(audit.actuators, audit.robot_actuators);
     assert!(audit.environment_is_passive());
     assert!(audit.actuators_are_robot_only());
@@ -66,7 +66,7 @@ fn robot_scene_matches_m2_topology_and_no_cheat_contract() {
     assert_eq!(topology.arms, 2);
     assert_eq!(topology.arm_dofs, vec![7, 7]);
     assert_eq!(topology.hands, 2);
-    assert_eq!(topology.hand_dofs, vec![15, 15]);
+    assert_eq!(topology.hand_dofs, vec![16, 16]);
     assert_eq!(topology.digits_per_hand, vec![5, 5]);
     assert_eq!(topology.neck_dofs, 2);
     assert_eq!(topology.cameras.len(), 2);
@@ -92,7 +92,7 @@ fn robot_scene_matches_m2_topology_and_no_cheat_contract() {
         );
     }
 
-    // Five digits per hand: four 3-joint fingers and a 3-joint opposable thumb,
+    // Five digits per hand: four 3-joint fingers and a 4-joint opposable thumb,
     // each with a high-friction condim=4 fingertip pad.
     let model = world.model();
     for side in ["left", "right"] {
@@ -110,7 +110,9 @@ fn robot_scene_matches_m2_topology_and_no_cheat_contract() {
             assert!(friction[0] >= 0.90, "{pad_name} friction {friction:?}");
             assert_eq!(model.geom_condim(pad), Some(4));
         }
-        for joint in ["thumb_opposition", "thumb_mcp", "thumb_ip"] {
+        for joint in
+            ["thumb_opposition", "thumb_flexion", "thumb_mcp", "thumb_ip"]
+        {
             let name = format!("{side}_{joint}");
             assert!(
                 model.find_joint(&name).is_some(),
@@ -242,7 +244,7 @@ fn runtime_scene_rejects_environment_joint_and_actuator() {
     let audit = world.audit_runtime_scene();
     assert_eq!(audit.non_cube_jointed_bodies, 1);
     assert_eq!(audit.environment_actuators, 1);
-    assert_eq!(audit.robot_actuators, 46);
+    assert_eq!(audit.robot_actuators, 48);
     assert!(
         audit
             .table_bodies

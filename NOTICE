@@ -64,12 +64,12 @@ Project-owned robot assets (M2, Apache-2.0)
 -------------------------------------------
 - assets/robots/simbot/upper_body.xml: fixed pedestal and torso, 2-DoF neck,
   head, exactly two eye cameras (`eye_left`, `eye_right`), materials, default
-  classes, and 46 robot position actuators.
+  classes, and 48 robot position actuators.
 - assets/robots/simbot/arm_left.xml and arm_right.xml: custom symmetric 7-DoF
   arms. This is the self-contained fallback described in the design because no
   MuJoCo Menagerie `ufactory_xarm7` checkout was present locally.
 - assets/robots/simbot/hand_left.xml and hand_right.xml: custom `simbot_hand_v1`
-  five-finger hands with 15 DoF each (four 3-joint fingers plus a 3-joint
+  five-finger hands with 16 DoF each (four 3-joint fingers plus a 4-joint
   opposable thumb), capsule collisions, and high-friction fingertip pads.
 - All robot geometry, MJCF, and code were authored for simbot. No third-party
   arm, hand, mesh, or camera asset is vendored in M2. `microduck-rust-rl` was

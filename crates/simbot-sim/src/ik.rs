@@ -407,7 +407,7 @@ impl ArmKinematics {
         for (value, segment) in q.iter_mut().zip(arm.segments.iter()) {
             *value = value.clamp(segment.range[0], segment.range[1]);
         }
-        let max_iterations = 600usize;
+        let max_iterations = 200usize;
         let ori_weight = 0.2_f64;
         let damping = 0.01_f64;
         for iteration in 0..max_iterations {

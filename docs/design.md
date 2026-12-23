@@ -891,8 +891,8 @@ simbot/
         upper_body.xml       # torso, neck, head, eye cameras, actuators
         arm_left.xml         # custom 7-DoF left arm
         arm_right.xml        # custom 7-DoF right arm
-        hand_left.xml        # custom 15-DoF left hand (simbot_hand_v1)
-        hand_right.xml       # custom 15-DoF right hand (simbot_hand_v1)
+        hand_left.xml        # custom 16-DoF left hand (simbot_hand_v1)
+        hand_right.xml       # custom 16-DoF right hand (simbot_hand_v1)
   crates/
     simbot-sim/              # MuJoCo FFI, world, physics, state, cameras, viewer
       build.rs               # pkg-config + bindgen against MuJoCo 4.x
@@ -1082,7 +1082,7 @@ The full milestone files live under `docs/milestones/`. The index is
 | M2 | Humanoid upper body: two arms, two hands, two eyes | Stable robot; two hands; exactly two eye cameras; capture 3+ views |
 | M3 | DeepSeek observation and solve-plan protocol | 3+ images -> validated observation + legal move plan; no local CV/solver; capability gate resolved (verified 2026-12-22) |
 | M4 | Control, safety, and skill framework | 50 Hz loop, safety, skill manager, command compiler verified |
-| M5 | Two-handed physical face turns and reorientation | All 6 faces turn physically; short fixed sequences; zero cheats |
+| M5 | Two-handed physical face turns and reorientation | All 6 faces turn physically; short fixed sequences; zero cheats (in progress: production `pick_cube` verified, face turns pending) |
 | M6 | DeepSeek-driven end-to-end physical solve | At least one full physical solve; every move from DeepSeek |
 | M7 | Reliability, evaluation, and recovery | Batch evaluation with recovery, replay, honest metrics |
 | M8 | Stretch: learned skills and speed | Optional learned skills/ONNX or speedups with no regressions |
@@ -1103,7 +1103,7 @@ The full milestone files live under `docs/milestones/`. The index is
    implemented the self-contained custom 7-DoF arm fallback
    (`assets/robots/simbot/arm_*.xml`); no third-party arm asset was vendored.
 3. **Hand asset (resolved in M2).** Implemented custom `simbot_hand_v1`
-   (five fingers, 15 DoF per hand, opposable thumb). Shadow Hand remains an
+   (five fingers, 16 DoF per hand, opposable thumb). Shadow Hand remains an
    optional later upgrade only if simulation cost and license review allow.
 4. **MuJoCo target.** Host has 4.1.0; M2 was verified against 4.1.0. Upgrade
    to 4.2.x only as a deliberate version change with full regression and

@@ -28,6 +28,11 @@ entry_pose = "open"
 timeout_s = 5.0
 max_retries = 1
 
+[skills.pick_cube]
+entry_pose = "open"
+timeout_s = 12.0
+max_retries = 0
+
 [skills.open]
 timeout_s = 3.0
 max_retries = 1

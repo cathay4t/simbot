@@ -1,10 +1,10 @@
-# simbot control and safety configuration (M4 baseline).
-# Gains and limits are the validated M4 safe-primitive baseline. The M2 robot
-# model uses joint-specific actuator force ranges up to 60 Nm at the shoulders.
+# simbot control and safety configuration (M4 baseline with M5 hand tuning).
+# Gains match the M2 arm actuator model; limits and safety thresholds remain
+# the validated M4 bounds used by both safe primitives and M5 manipulation.
 
 [gains]
-joint_kp = 80.0
-joint_kd = 4.0
+joint_kp = 450.0
+joint_kd = 35.0
 impedance_stiffness = 300.0
 impedance_damping = 20.0
 

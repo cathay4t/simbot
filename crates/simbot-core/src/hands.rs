@@ -1,4 +1,4 @@
-//! Deterministic hand synergy targets for the 15-DoF simbot hands.
+//! Deterministic hand synergy targets for the 16-DoF simbot hands.
 
 use crate::contracts::{ArmSide, HandSynergy};
 
@@ -26,6 +26,8 @@ pub struct HandTargets {
     pub pinky: FingerTarget,
     /// Thumb opposition (rad).
     pub thumb_opposition_rad: f64,
+    /// Thumb base flexion/abduction (rad).
+    pub thumb_flexion_rad: f64,
     /// Thumb metacarpophalangeal flexion (rad).
     pub thumb_mcp_rad: f64,
     /// Thumb interphalangeal flexion (rad).
@@ -47,25 +49,37 @@ pub fn synergy_targets(_side: ArmSide, synergy: HandSynergy) -> HandTargets {
             ring: OPEN,
             pinky: OPEN,
             thumb_opposition_rad: 0.0,
+            thumb_flexion_rad: 0.0,
             thumb_mcp_rad: 0.0,
             thumb_ip_rad: 0.0,
         },
         HandSynergy::Pinch => HandTargets {
-            index: FingerTarget {
-                mcp_rad: 0.62,
-                pip_rad: 0.58,
-                dip_rad: 0.34,
-            },
-            middle: FingerTarget {
-                mcp_rad: 0.68,
-                pip_rad: 0.62,
-                dip_rad: 0.36,
-            },
+            index: OPEN,
+            middle: OPEN,
             ring: OPEN,
-            pinky: OPEN,
-            thumb_opposition_rad: 0.95,
-            thumb_mcp_rad: 0.52,
-            thumb_ip_rad: 0.34,
+            pinky: FingerTarget {
+                mcp_rad: 1.28,
+                pip_rad: 0.50,
+                dip_rad: 0.55,
+            },
+            thumb_opposition_rad: -0.10,
+            thumb_flexion_rad: 0.25,
+            thumb_mcp_rad: 1.20,
+            thumb_ip_rad: 1.25,
+        },
+        HandSynergy::PinchOpen => HandTargets {
+            index: OPEN,
+            middle: OPEN,
+            ring: OPEN,
+            pinky: FingerTarget {
+                mcp_rad: 1.28,
+                pip_rad: 0.50,
+                dip_rad: 0.55,
+            },
+            thumb_opposition_rad: -0.75,
+            thumb_flexion_rad: 0.05,
+            thumb_mcp_rad: 1.30,
+            thumb_ip_rad: 1.05,
         },
         HandSynergy::Power => HandTargets {
             index: FingerTarget {
@@ -88,9 +102,36 @@ pub fn synergy_targets(_side: ArmSide, synergy: HandSynergy) -> HandTargets {
                 pip_rad: 0.58,
                 dip_rad: 0.34,
             },
-            thumb_opposition_rad: 0.12,
-            thumb_mcp_rad: 0.30,
-            thumb_ip_rad: 0.20,
+            thumb_opposition_rad: 0.05,
+            thumb_flexion_rad: 0.0,
+            thumb_mcp_rad: 0.05,
+            thumb_ip_rad: 0.0,
+        },
+        HandSynergy::Comb => HandTargets {
+            index: FingerTarget {
+                mcp_rad: 0.10,
+                pip_rad: 0.04,
+                dip_rad: 0.03,
+            },
+            middle: FingerTarget {
+                mcp_rad: 0.10,
+                pip_rad: 0.04,
+                dip_rad: 0.03,
+            },
+            ring: FingerTarget {
+                mcp_rad: 0.10,
+                pip_rad: 0.04,
+                dip_rad: 0.03,
+            },
+            pinky: FingerTarget {
+                mcp_rad: 0.10,
+                pip_rad: 0.04,
+                dip_rad: 0.03,
+            },
+            thumb_opposition_rad: 0.0,
+            thumb_flexion_rad: 0.0,
+            thumb_mcp_rad: 0.0,
+            thumb_ip_rad: 0.0,
         },
         HandSynergy::Hook => HandTargets {
             index: FingerTarget {
@@ -106,6 +147,7 @@ pub fn synergy_targets(_side: ArmSide, synergy: HandSynergy) -> HandTargets {
             ring: OPEN,
             pinky: OPEN,
             thumb_opposition_rad: 0.20,
+            thumb_flexion_rad: 0.0,
             thumb_mcp_rad: 0.20,
             thumb_ip_rad: 0.16,
         },
@@ -123,6 +165,7 @@ pub fn synergy_targets(_side: ArmSide, synergy: HandSynergy) -> HandTargets {
             ring: OPEN,
             pinky: OPEN,
             thumb_opposition_rad: 0.42,
+            thumb_flexion_rad: 0.0,
             thumb_mcp_rad: 0.26,
             thumb_ip_rad: 0.18,
         },
@@ -142,7 +185,7 @@ pub fn synergy_joint_targets(
         ("ring", targets.ring),
         ("pinky", targets.pinky),
     ];
-    let mut result = Vec::with_capacity(15);
+    let mut result = Vec::with_capacity(16);
     for (finger, target) in fingers {
         result.push((format!("{prefix}_{finger}_mcp"), target.mcp_rad));
         result.push((format!("{prefix}_{finger}_pip"), target.pip_rad));
@@ -152,6 +195,7 @@ pub fn synergy_joint_targets(
         format!("{prefix}_thumb_opposition"),
         targets.thumb_opposition_rad,
     ));
+    result.push((format!("{prefix}_thumb_flexion"), targets.thumb_flexion_rad));
     result.push((format!("{prefix}_thumb_mcp"), targets.thumb_mcp_rad));
     result.push((format!("{prefix}_thumb_ip"), targets.thumb_ip_rad));
     result
@@ -162,17 +206,19 @@ mod tests {
     use super::*;
 
     #[test]
-    fn every_synergy_produces_all_fifteen_named_hand_joints() {
+    fn every_synergy_produces_all_sixteen_named_hand_joints() {
         for side in ArmSide::ALL {
             for synergy in [
                 HandSynergy::Open,
                 HandSynergy::Pinch,
+                HandSynergy::PinchOpen,
                 HandSynergy::Power,
+                HandSynergy::Comb,
                 HandSynergy::Hook,
                 HandSynergy::Pad,
             ] {
                 let targets = synergy_joint_targets(side, synergy);
-                assert_eq!(targets.len(), 15);
+                assert_eq!(targets.len(), 16);
                 assert!(targets.iter().all(|(_, value)| value.is_finite()));
                 assert!(
                     targets

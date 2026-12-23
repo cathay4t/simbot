@@ -159,6 +159,7 @@ pub struct ControlRuntime {
     physics_substeps: usize,
     control_dt_s: f64,
     last_action: Option<PolicyAction>,
+    idle_hand_targets: [HandSynergy; 2],
 }
 
 impl std::fmt::Debug for ControlRuntime {
@@ -247,6 +248,7 @@ impl ControlRuntime {
             physics_substeps: simulation.physics_substeps as usize,
             control_dt_s,
             last_action: None,
+            idle_hand_targets: [HandSynergy::Open; 2],
         })
     }
 
@@ -275,6 +277,7 @@ impl ControlRuntime {
         self.policy.reset();
         self.last_action = None;
         self.motion_blocked = false;
+        self.idle_hand_targets = [HandSynergy::Open; 2];
     }
 
     /// Submit a sequence into the trusted SkillManager, then run to idle.
@@ -399,9 +402,16 @@ impl ControlRuntime {
             }
             skill_events.extend(tick_events);
 
-            let command = skill_step.command.unwrap_or_else(|| {
-                self.policy.hold_command(reservation.slot, 0)
-            });
+            let command = if let Some(command) = skill_step.command {
+                self.idle_hand_targets = command.target_hand;
+                command
+            } else {
+                self.policy.hold_pose_command(
+                    reservation.slot,
+                    0,
+                    self.idle_hand_targets,
+                )
+            };
             let observation = PolicyObservation {
                 snapshot: snapshot.clone(),
                 command,

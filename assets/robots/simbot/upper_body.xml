@@ -1,6 +1,6 @@
 <mujoco model="simbot upper body">
   <!-- simbot humanoid upper body: fixed torso/pedestal, two custom 7-DoF
-       arms, two five-finger simbot_hand_v1 hands (15 DoF each), a 2-DoF
+       arms, two five-finger simbot_hand_v1 hands (16 DoF each), a 2-DoF
        neck/head, and exactly two stereo eye cameras. Project-owned asset. -->
 
   <default>
@@ -86,6 +86,9 @@
         <position kp="1.2" kv="0.03" forcerange="-0.5 0.5" inheritrange="1.0"/>
       </default>
       <default class="thumb_opposition_actuator">
+        <position kp="3.0" kv="0.08" forcerange="-0.8 0.8" inheritrange="1.0"/>
+      </default>
+      <default class="thumb_flex_actuator">
         <position kp="3.0" kv="0.08" forcerange="-0.8 0.8" inheritrange="1.0"/>
       </default>
       <default class="thumb_mcp_actuator">
@@ -182,7 +185,7 @@
           </body>
         </body>
       </body>
-      <!-- Two symmetric 7-DoF arms with 15-DoF five-finger hands. -->
+      <!-- Two symmetric 7-DoF arms with 16-DoF five-finger hands. -->
       <include file="arm_left.xml"/>
       <include file="arm_right.xml"/>
     </body>
@@ -218,6 +221,7 @@
     <position name="left_pinky_pip" joint="left_pinky_pip" class="finger_joint_actuator"/>
     <position name="left_pinky_dip" joint="left_pinky_dip" class="finger_joint_actuator"/>
     <position name="left_thumb_opposition" joint="left_thumb_opposition" class="thumb_opposition_actuator"/>
+    <position name="left_thumb_flexion" joint="left_thumb_flexion" class="thumb_flex_actuator"/>
     <position name="left_thumb_mcp" joint="left_thumb_mcp" class="thumb_mcp_actuator"/>
     <position name="left_thumb_ip" joint="left_thumb_ip" class="thumb_ip_actuator"/>
     <position name="right_index_mcp" joint="right_index_mcp" class="finger_mcp_actuator"/>
@@ -233,6 +237,7 @@
     <position name="right_pinky_pip" joint="right_pinky_pip" class="finger_joint_actuator"/>
     <position name="right_pinky_dip" joint="right_pinky_dip" class="finger_joint_actuator"/>
     <position name="right_thumb_opposition" joint="right_thumb_opposition" class="thumb_opposition_actuator"/>
+    <position name="right_thumb_flexion" joint="right_thumb_flexion" class="thumb_flex_actuator"/>
     <position name="right_thumb_mcp" joint="right_thumb_mcp" class="thumb_mcp_actuator"/>
     <position name="right_thumb_ip" joint="right_thumb_ip" class="thumb_ip_actuator"/>
   </actuator>

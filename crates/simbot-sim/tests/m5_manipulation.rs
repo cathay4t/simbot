@@ -1,0 +1,138 @@
+use std::path::{Path, PathBuf};
+
+use simbot_core::{
+    config::ConfigBundle,
+    contracts::{ArmSide, SkillGoal, SkillKind, SkillParams},
+    telemetry::TickMode,
+};
+use simbot_sim::{ControlRunOptions, ControlRuntime};
+
+fn workspace_root() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../..")
+        .canonicalize()
+        .expect("workspace root")
+}
+
+fn robot_scene() -> PathBuf {
+    workspace_root().join("assets/robots/simbot/scene.xml")
+}
+
+fn is_cube_body(name: &str) -> bool {
+    name == "core"
+        || name.contains("cube")
+        || name.split('_').all(|token| {
+            matches!(token, "pX" | "nX" | "pY" | "nY" | "pZ" | "nZ")
+        })
+}
+
+#[test]
+fn runtime_pick_cube_uses_pad_contact_and_lifts_for_both_hands() {
+    let config = ConfigBundle::load_from_dir(&workspace_root().join("configs"))
+        .expect("configs");
+    for (trial, side) in ArmSide::ALL.into_iter().enumerate() {
+        let mut runtime =
+            ControlRuntime::load(robot_scene(), 5 + trial as u64, &config)
+                .expect("runtime");
+        let start = runtime.snapshot().cube.position_m;
+        let goal = SkillGoal {
+            id: 900 + trial as u64,
+            skill: SkillKind::PickCube,
+            params: SkillParams::PickCube {
+                side,
+                lift_height_m: 0.08,
+            },
+            ttl_ms: 12_000,
+        };
+
+        let report = runtime
+            .run_goals(
+                vec![goal],
+                ControlRunOptions::until_idle(TickMode::Headless, 600),
+            )
+            .expect("pick run");
+        let final_snapshot = runtime.snapshot();
+
+        assert!(report.passed, "{side:?}: {report:#?}");
+        assert_eq!(report.completed_goals, 1);
+        assert_eq!(report.failed_goals, 0);
+        assert_eq!(report.rejected_goals, 0);
+        assert!(report.safety_faults.is_empty());
+        assert!(report.runtime_audit_passed);
+        assert!(report.all_finite);
+        assert_eq!(report.cube_actuators, 0);
+        assert_eq!(report.environment_actuators, 0);
+        assert_eq!(report.qpos_writes, 0);
+        assert_eq!(report.qvel_writes, 0);
+        assert_eq!(report.control_writes, report.ticks as u64);
+        assert!((400..=500).contains(&report.ticks));
+
+        assert!(
+            final_snapshot.cube.position_m[2] >= start[2] + 0.07,
+            "{side:?} final cube: {:?}",
+            final_snapshot.cube.position_m
+        );
+        assert!((final_snapshot.cube.position_m[0] - start[0]).abs() < 0.01);
+        assert!((final_snapshot.cube.position_m[1] - start[1]).abs() < 0.01);
+        assert!(final_snapshot.cube_speed_m_s() <= 0.05);
+        assert!(report.max_contact_force_n <= 5.0);
+        assert!(
+            report.max_contact_force_n
+                <= config.control.safety.blocked_contact_force_n
+        );
+        assert!(
+            report.max_penetration_m <= config.control.safety.max_penetration_m
+        );
+
+        let prefix = side.as_str();
+        let is_active_robot = |name: &str| name.starts_with(prefix);
+        assert!(
+            final_snapshot.contacts.iter().all(|contact| {
+                let robot1 =
+                    contact.body1.as_deref().is_some_and(is_active_robot);
+                let robot2 =
+                    contact.body2.as_deref().is_some_and(is_active_robot);
+                !(robot1 && robot2)
+            }),
+            "{side:?} robot self-contact remained after pick"
+        );
+        let hand_cube_contacts = final_snapshot
+            .contacts
+            .iter()
+            .filter(|contact| {
+                let body1 = contact.body1.as_deref();
+                let body2 = contact.body2.as_deref();
+                let robot_body =
+                    |body: Option<&str>| body.is_some_and(is_active_robot);
+                let cube_body =
+                    |body: Option<&str>| body.is_some_and(is_cube_body);
+                (robot_body(body1) && cube_body(body2))
+                    || (robot_body(body2) && cube_body(body1))
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(
+            hand_cube_contacts.len(),
+            2,
+            "{side:?} final contacts: {hand_cube_contacts:#?}"
+        );
+        assert!(
+            hand_cube_contacts.iter().all(|contact| {
+                [&contact.geom1, &contact.geom2]
+                    .into_iter()
+                    .flatten()
+                    .any(|name| name.ends_with("_pad"))
+            }),
+            "{side:?} non-pad grasp contact: {hand_cube_contacts:#?}"
+        );
+        let pad_names = hand_cube_contacts
+            .iter()
+            .flat_map(|contact| {
+                [contact.geom1.as_deref(), contact.geom2.as_deref()]
+            })
+            .flatten()
+            .filter(|name| name.ends_with("_pad"))
+            .collect::<Vec<_>>();
+        assert!(pad_names.iter().any(|name| name.contains("thumb_pad")));
+        assert!(pad_names.iter().any(|name| name.contains("pinky_pad")));
+    }
+}

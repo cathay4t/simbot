@@ -1,6 +1,6 @@
 # simbot runtime configuration.
 # M2 uses the humanoid upper-body robot scene with the passive table, motor-free
-# physical cube, two 7-DoF arms, two 15-DoF five-finger hands, and two eye cameras.
+# physical cube, two 7-DoF arms, two 16-DoF five-finger hands, and two eye cameras.
 
 [simulation]
 # Runtime scene path, relative to the working directory or config parent.

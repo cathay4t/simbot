@@ -178,11 +178,11 @@ fn sim_check_runs_m2_robot_scene() {
     );
     for expected in [
         "simbot sim-check",
-        "Bodies (80):",
-        "Joints (73):",
-        "Actuators (46):",
+        "Bodies (82):",
+        "Joints (75):",
+        "Actuators (48):",
         "Cube: mass=97.060 g",
-        "Robot: 2 arms (7/7 DoF each), 2 hands (15/15 DoF each, 5/5 digits), 2-DoF neck, 2 cameras",
+        "Robot: 2 arms (7/7 DoF each), 2 hands (16/16 DoF each, 5/5 digits), 2-DoF neck, 2 cameras",
         "camera eye_left (id 0): body=head",
         "camera eye_right (id 1): body=head",
         "eye baseline: 65.000 mm",

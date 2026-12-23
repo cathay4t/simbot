@@ -1,6 +1,6 @@
 <mujoco model="simbot humanoid robot scene">
   <!-- M2 runtime scene: passive table/floor, motor-free physical cube, and the
-       fixed simbot upper body with two 7-DoF arms, two 15-DoF five-finger
+       fixed simbot upper body with two 7-DoF arms, two 16-DoF five-finger
        hands, and exactly two stereo eye cameras. The table and floor have no
        joints or actuators; the cube has a free joint and zero actuators. -->
   <include file="../../cube/scene.xml"/>
@@ -45,12 +45,20 @@
     <exclude name="right_elbow_wrist_roll" body1="right_arm_elbow" body2="right_arm_wrist_roll"/>
     <exclude name="right_wrist_cuff" body1="right_arm_forearm_roll" body2="right_arm_wrist_roll"/>
     <exclude name="right_wrist_palm" body1="right_arm_forearm_roll" body2="right_hand"/>
+    <!-- The thumb mount chains overlap the palm structurally; exclude those
+         hand/thumb pairs while keeping finger, pad, and external contacts. -->
+    <exclude name="left_hand_thumb_flex" body1="left_hand" body2="left_thumb_flex"/>
+    <exclude name="left_hand_thumb_mcp" body1="left_hand" body2="left_thumb_mcp"/>
+    <exclude name="left_hand_thumb_ip" body1="left_hand" body2="left_thumb_ip"/>
+    <exclude name="right_hand_thumb_flex" body1="right_hand" body2="right_thumb_flex"/>
+    <exclude name="right_hand_thumb_mcp" body1="right_hand" body2="right_thumb_mcp"/>
+    <exclude name="right_hand_thumb_ip" body1="right_hand" body2="right_thumb_ip"/>
   </contact>
 
   <keyframe>
     <!-- Home configuration: cube resting on the mat 0.31 m in front of the torso,
          neck looking down at the cube, both arms bent symmetrically with open
          hands clear of the table, cube, and torso. -->
-    <key name="home" qpos="0.0000 -0.1200 0.0285 1.0000 0.0000 0.0000 0.0000 0.0000 0.0000 0.0000 0.0000 0.0000 0.0000 1.0000 0.0000 0.0000 0.0000 1.0000 0.0000 0.0000 0.0000 1.0000 0.0000 0.0000 0.0000 1.0000 0.0000 0.0000 0.0000 1.0000 0.0000 0.0000 0.0000 1.0000 0.0000 0.0000 0.0000 1.0000 0.0000 0.0000 0.0000 1.0000 0.0000 0.0000 0.0000 1.0000 0.0000 0.0000 0.0000 1.0000 0.0000 0.0000 0.0000 1.0000 0.0000 0.0000 0.0000 1.0000 0.0000 0.0000 0.0000 1.0000 0.0000 0.0000 0.0000 1.0000 0.0000 0.0000 0.0000 1.0000 0.0000 0.0000 0.0000 1.0000 0.0000 0.0000 0.0000 1.0000 0.0000 0.0000 0.0000 1.0000 0.0000 0.0000 0.0000 1.0000 0.0000 0.0000 0.0000 1.0000 0.0000 0.0000 0.0000 0.0000 1.1600 -0.1715 -0.1577 0.3993 2.2120 -0.3955 -0.5998 -0.8347 0.0400 0.0400 0.0300 0.0400 0.0400 0.0300 0.0400 0.0400 0.0300 0.0400 0.0400 0.0300 0.0000 0.0000 0.0000 0.1715 -0.1577 -0.3993 2.2120 0.3955 -0.5998 0.8347 0.0400 0.0400 0.0300 0.0400 0.0400 0.0300 0.0400 0.0400 0.0300 0.0400 0.0400 0.0300 0.0000 0.0000 0.0000"/>
+    <key name="home" qpos="0.0000 -0.1200 0.0285 1.0000 0.0000 0.0000 0.0000 0.0000 0.0000 0.0000 0.0000 0.0000 0.0000 1.0000 0.0000 0.0000 0.0000 1.0000 0.0000 0.0000 0.0000 1.0000 0.0000 0.0000 0.0000 1.0000 0.0000 0.0000 0.0000 1.0000 0.0000 0.0000 0.0000 1.0000 0.0000 0.0000 0.0000 1.0000 0.0000 0.0000 0.0000 1.0000 0.0000 0.0000 0.0000 1.0000 0.0000 0.0000 0.0000 1.0000 0.0000 0.0000 0.0000 1.0000 0.0000 0.0000 0.0000 1.0000 0.0000 0.0000 0.0000 1.0000 0.0000 0.0000 0.0000 1.0000 0.0000 0.0000 0.0000 1.0000 0.0000 0.0000 0.0000 1.0000 0.0000 0.0000 0.0000 1.0000 0.0000 0.0000 0.0000 1.0000 0.0000 0.0000 0.0000 1.0000 0.0000 0.0000 0.0000 1.0000 0.0000 0.0000 0.0000 0.0000 1.1600 -0.1715 -0.1577 0.3993 2.2120 -0.3955 -0.5998 -0.8347 0.0400 0.0400 0.0300 0.0400 0.0400 0.0300 0.0400 0.0400 0.0300 0.0400 0.0400 0.0300 0.0000 0.0000 0.0000 0.0000 0.1715 -0.1577 -0.3993 2.2120 0.3955 -0.5998 0.8347 0.0400 0.0400 0.0300 0.0400 0.0400 0.0300 0.0400 0.0400 0.0300 0.0400 0.0400 0.0300 0.0000 0.0000 0.0000 0.0000"/>
   </keyframe>
 </mujoco>

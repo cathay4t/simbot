@@ -3,134 +3,139 @@
   <!-- simbot_hand_v1: smooth palm shell, four three-joint fingers, and an
        opposable thumb. -->
   <geom name="right_palm" type="ellipsoid" pos="0 0 -0.045"
-        size="0.040 0.018 0.040" material="robot_palm"
+        size="0.030 0.014 0.018" material="robot_palm"
         class="robot_palm_geom"/>
   <geom name="right_palm_knuckles" type="capsule"
-        fromto="-0.023 0 -0.082 0.023 0 -0.082" size="0.013"
+        fromto="-0.020 0.008 -0.062 0.020 0.008 -0.062" size="0.013"
         material="robot_palm" class="robot_palm_geom"/>
-  <geom name="right_palm_back" type="ellipsoid" pos="0 -0.014 -0.050"
-        size="0.032 0.008 0.034" material="robot_shell"
+  <geom name="right_palm_back" type="ellipsoid" pos="0 -0.012 -0.050"
+        size="0.026 0.006 0.016" material="robot_shell"
         class="robot_palm_geom"/>
-  <geom name="right_thumb_mount" type="ellipsoid" pos="0.036 0.017 -0.042"
-        size="0.014 0.015 0.019" material="robot_skin"
+  <geom name="right_thumb_mount" type="ellipsoid" pos="0.036 0.014 -0.042"
+        size="0.013 0.013 0.018" material="robot_skin"
         class="robot_palm_geom"/>
-  <body name="right_index_proximal" pos="0.0290 0 -0.088">
+  <body name="right_index_proximal" pos="0.0260 0.010 -0.063">
     <joint name="right_index_mcp" class="robot_finger_mcp" axis="1 0 0"
            range="-0.15 1.55"/>
     <geom name="right_index_proximal_geom" type="capsule"
-          fromto="0 0 0 0 0 -0.038" size="0.0085"
+          fromto="0 0 0 0 0 -0.042" size="0.0075"
           material="robot_skin" class="robot_finger_geom"/>
-    <body name="right_index_middle" pos="0 0 -0.038">
+    <body name="right_index_middle" pos="0 0 -0.042">
       <joint name="right_index_pip" class="robot_finger_pip" axis="1 0 0"
              range="0.0 1.75"/>
       <geom name="right_index_middle_geom" type="capsule"
-            fromto="0 0 0 0 0 -0.026" size="0.0075"
+            fromto="0 0 0 0 0 -0.028" size="0.0060"
             material="robot_skin" class="robot_finger_geom"/>
-      <body name="right_index_distal" pos="0 0 -0.026">
+      <body name="right_index_distal" pos="0 0 -0.028">
         <joint name="right_index_dip" class="robot_finger_dip" axis="1 0 0"
                range="0.0 1.35"/>
         <geom name="right_index_distal_geom" type="capsule"
-              fromto="0 0 0 0 0 -0.020" size="0.0070"
+              fromto="0 0 0 0 0 -0.021" size="0.0045"
               material="robot_skin" class="robot_finger_geom"/>
         <geom name="right_index_pad" type="sphere"
-              pos="0 0.0065 -0.019" size="0.0085"
+              pos="0 0.0080 -0.020" size="0.0055"
               material="robot_rubber" class="robot_fingertip_geom"/>
       </body>
     </body>
   </body>
-  <body name="right_middle_proximal" pos="0.0090 0 -0.088">
+  <body name="right_middle_proximal" pos="0.0090 0.010 -0.063">
     <joint name="right_middle_mcp" class="robot_finger_mcp" axis="1 0 0"
            range="-0.15 1.55"/>
     <geom name="right_middle_proximal_geom" type="capsule"
-          fromto="0 0 0 0 0 -0.042" size="0.0085"
+          fromto="0 0 0 0 0 -0.042" size="0.0075"
           material="robot_skin" class="robot_finger_geom"/>
     <body name="right_middle_middle" pos="0 0 -0.042">
       <joint name="right_middle_pip" class="robot_finger_pip" axis="1 0 0"
              range="0.0 1.75"/>
       <geom name="right_middle_middle_geom" type="capsule"
-            fromto="0 0 0 0 0 -0.028" size="0.0075"
+            fromto="0 0 0 0 0 -0.028" size="0.0060"
             material="robot_skin" class="robot_finger_geom"/>
       <body name="right_middle_distal" pos="0 0 -0.028">
         <joint name="right_middle_dip" class="robot_finger_dip" axis="1 0 0"
                range="0.0 1.35"/>
         <geom name="right_middle_distal_geom" type="capsule"
-              fromto="0 0 0 0 0 -0.021" size="0.0070"
+              fromto="0 0 0 0 0 -0.021" size="0.0045"
               material="robot_skin" class="robot_finger_geom"/>
         <geom name="right_middle_pad" type="sphere"
-              pos="0 0.0065 -0.020" size="0.0085"
+              pos="0 0.0080 -0.020" size="0.0055"
               material="robot_rubber" class="robot_fingertip_geom"/>
       </body>
     </body>
   </body>
-  <body name="right_ring_proximal" pos="-0.0110 0 -0.088">
+  <body name="right_ring_proximal" pos="-0.0090 0.010 -0.063">
     <joint name="right_ring_mcp" class="robot_finger_mcp" axis="1 0 0"
            range="-0.15 1.55"/>
     <geom name="right_ring_proximal_geom" type="capsule"
-          fromto="0 0 0 0 0 -0.038" size="0.0085"
+          fromto="0 0 0 0 0 -0.042" size="0.0075"
           material="robot_skin" class="robot_finger_geom"/>
-    <body name="right_ring_middle" pos="0 0 -0.038">
+    <body name="right_ring_middle" pos="0 0 -0.042">
       <joint name="right_ring_pip" class="robot_finger_pip" axis="1 0 0"
              range="0.0 1.75"/>
       <geom name="right_ring_middle_geom" type="capsule"
-            fromto="0 0 0 0 0 -0.026" size="0.0075"
+            fromto="0 0 0 0 0 -0.028" size="0.0060"
             material="robot_skin" class="robot_finger_geom"/>
-      <body name="right_ring_distal" pos="0 0 -0.026">
+      <body name="right_ring_distal" pos="0 0 -0.028">
         <joint name="right_ring_dip" class="robot_finger_dip" axis="1 0 0"
                range="0.0 1.35"/>
         <geom name="right_ring_distal_geom" type="capsule"
-              fromto="0 0 0 0 0 -0.020" size="0.0070"
+              fromto="0 0 0 0 0 -0.021" size="0.0045"
               material="robot_skin" class="robot_finger_geom"/>
         <geom name="right_ring_pad" type="sphere"
-              pos="0 0.0065 -0.019" size="0.0085"
+              pos="0 0.0080 -0.020" size="0.0055"
               material="robot_rubber" class="robot_fingertip_geom"/>
       </body>
     </body>
   </body>
-  <body name="right_pinky_proximal" pos="-0.0310 0 -0.088">
+  <body name="right_pinky_proximal" pos="-0.0260 0.010 -0.063">
     <joint name="right_pinky_mcp" class="robot_finger_mcp" axis="1 0 0"
            range="-0.15 1.55"/>
     <geom name="right_pinky_proximal_geom" type="capsule"
-          fromto="0 0 0 0 0 -0.032" size="0.0085"
+          fromto="0 0 0 0 0 -0.036" size="0.0055"
           material="robot_skin" class="robot_finger_geom"/>
-    <body name="right_pinky_middle" pos="0 0 -0.032">
+    <body name="right_pinky_middle" pos="0 0 -0.036">
       <joint name="right_pinky_pip" class="robot_finger_pip" axis="1 0 0"
              range="0.0 1.75"/>
       <geom name="right_pinky_middle_geom" type="capsule"
-            fromto="0 0 0 0 0 -0.022" size="0.0075"
+            fromto="0 0 0 0 0 -0.024" size="0.0045"
             material="robot_skin" class="robot_finger_geom"/>
-      <body name="right_pinky_distal" pos="0 0 -0.022">
+      <body name="right_pinky_distal" pos="0 0 -0.024">
         <joint name="right_pinky_dip" class="robot_finger_dip" axis="1 0 0"
                range="0.0 1.35"/>
         <geom name="right_pinky_distal_geom" type="capsule"
-              fromto="0 0 0 0 0 -0.018" size="0.0070"
+              fromto="0 0 0 0 0 -0.019" size="0.0040"
               material="robot_skin" class="robot_finger_geom"/>
         <geom name="right_pinky_pad" type="sphere"
-              pos="0 0.0065 -0.017" size="0.0085"
+              pos="0 0.0080 -0.018" size="0.0080"
               material="robot_rubber" class="robot_fingertip_geom"/>
       </body>
     </body>
   </body>
-  <body name="right_thumb_cmc" pos="0.0460 0.028 -0.038">
+  <body name="right_thumb_cmc" pos="0.0500 0.028 -0.038">
     <joint name="right_thumb_opposition" class="robot_thumb_cmc" axis="0 1 0"
-           range="-0.35 1.35"/>
-    <geom name="right_thumb_metacarpal_geom" type="capsule"
-          fromto="0 0 0 0 0 -0.028" size="0.0100"
-          material="robot_skin" class="robot_finger_geom"/>
-    <body name="right_thumb_mcp" pos="0 0 -0.028">
-      <joint name="right_thumb_mcp" class="robot_thumb_mcp" axis="1 0 0"
-             range="-0.35 1.50"/>
-      <geom name="right_thumb_proximal_geom" type="capsule"
-            fromto="0 0 0 0 0 -0.025" size="0.0090"
+           range="-0.75 1.50"/>
+    <inertial pos="0 0 -0.004" mass="0.003" diaginertia="1e-6 1e-6 1e-6"/>
+    <body name="right_thumb_flex" pos="0 0 0">
+      <joint name="right_thumb_flexion" class="robot_thumb_cmc" axis="1 0 0"
+             range="-1.00 1.50"/>
+      <geom name="right_thumb_metacarpal_geom" type="capsule"
+            fromto="0 0 0 0 0 -0.038" size="0.0060"
             material="robot_skin" class="robot_finger_geom"/>
-      <body name="right_thumb_ip" pos="0 0 -0.025">
-        <joint name="right_thumb_ip" class="robot_thumb_ip" axis="1 0 0"
-               range="0.0 1.40"/>
-        <geom name="right_thumb_distal_geom" type="capsule"
-              fromto="0 0 0 0 0 -0.020" size="0.0080"
+      <body name="right_thumb_mcp" pos="0 0 -0.038">
+        <joint name="right_thumb_mcp" class="robot_thumb_mcp" axis="1 0 0"
+               range="-0.35 1.50"/>
+        <geom name="right_thumb_proximal_geom" type="capsule"
+              fromto="0 0 0 0 0 -0.034" size="0.0045"
               material="robot_skin" class="robot_finger_geom"/>
-        <geom name="right_thumb_pad" type="sphere"
-              pos="0 0.0065 -0.019" size="0.0090"
-              material="robot_rubber" class="robot_fingertip_geom"/>
+        <body name="right_thumb_ip" pos="0 0 -0.034">
+          <joint name="right_thumb_ip" class="robot_thumb_ip" axis="1 0 0"
+                 range="0.0 1.40"/>
+          <geom name="right_thumb_distal_geom" type="capsule"
+                fromto="0 0 0 0 0 -0.028" size="0.0045"
+                material="robot_skin" class="robot_finger_geom"/>
+          <geom name="right_thumb_pad" type="sphere"
+                pos="-0.0040 0.0080 -0.028" size="0.0085"
+                material="robot_rubber" class="robot_fingertip_geom"/>
+        </body>
       </body>
     </body>
   </body>

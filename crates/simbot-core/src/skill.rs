@@ -22,6 +22,23 @@ const DEFAULT_HAND_TOLERANCE_RAD: f64 = 0.18;
 const DEFAULT_LAYER_TOLERANCE_RAD: f64 = 0.14;
 const DEFAULT_COMPLETION_TICKS: u32 = 5;
 const DEFAULT_PROGRESS_EPSILON: f64 = 1.0e-4;
+const PICK_APPROACH_MS: u64 = 4_000;
+const PICK_SHAPE_MS: u64 = 800;
+const PICK_DESCEND_MS: u64 = 1_200;
+const PICK_TRANSLATE_MS: u64 = 500;
+const PICK_CLOSE_MS: u64 = 600;
+const PICK_LIFT_MS: u64 = 1_000;
+const PICK_SETTLE_MS: u64 = 400;
+const PICK_GRASP_COMPLETE_MS: u64 = PICK_APPROACH_MS
+    + PICK_SHAPE_MS
+    + PICK_DESCEND_MS
+    + PICK_TRANSLATE_MS
+    + PICK_CLOSE_MS
+    + PICK_LIFT_MS;
+const PICK_COMPLETE_MS: u64 = PICK_GRASP_COMPLETE_MS + PICK_SETTLE_MS;
+const PICK_MAX_START_SPEED_M_S: f64 = 0.05;
+const PICK_MAX_START_ANGULAR_SPEED_RAD_S: f64 = 0.20;
+const PICK_AXIS_ALIGNMENT_TOLERANCE: f64 = 0.02;
 
 /// Runtime options for [`SkillManager`].
 #[derive(Debug, Clone, PartialEq)]
@@ -238,6 +255,7 @@ struct ActiveSkill {
     best_error: f64,
     completion_ticks: u32,
     phase: SkillPhase,
+    start_cube_position_m: [f64; 3],
     start_hinge_angle_rad: Option<f64>,
     unwind: Option<UnwindPlan>,
     last_measured_evidence: SkillEvidence,
@@ -267,6 +285,7 @@ impl ActiveSkill {
             best_error: f64::INFINITY,
             completion_ticks: 0,
             phase,
+            start_cube_position_m: snapshot.cube.position_m,
             start_hinge_angle_rad,
             unwind: None,
             last_measured_evidence: SkillEvidence::default(),
@@ -616,7 +635,6 @@ impl SkillManager {
                 | SkillKind::ReleaseLayer
                 | SkillKind::VerifyLayer
         ) && !projected_held
-            && hand_contacts < 2
         {
             return Err(SkillError::Precondition(
                 "layer skill requires cube held by both hands".to_owned(),
@@ -630,6 +648,37 @@ impl SkillManager {
             return Err(SkillError::Precondition(
                 "hands are not free to start this skill".to_owned(),
             ));
+        }
+        if matches!(goal.skill, SkillKind::PickCube) {
+            if projected_held || hand_contacts > 0 {
+                return Err(SkillError::Precondition(
+                    "hands are not free to pick up the cube".to_owned(),
+                ));
+            }
+            let near_support_height = snapshot.cube.position_m[2]
+                <= self.options.min_cube_height_m + 0.03;
+            if !cube_supported_by_table(snapshot) && !near_support_height {
+                return Err(SkillError::Precondition(
+                    "pick_cube requires the cube resting on passive support"
+                        .to_owned(),
+                ));
+            }
+            if !cube_pose_is_axis_aligned_upright(
+                snapshot.cube.orientation_quat,
+            ) {
+                return Err(SkillError::Precondition(
+                    "pick_cube requires an upright, axis-aligned cube"
+                        .to_owned(),
+                ));
+            }
+            if snapshot.cube_speed_m_s() > PICK_MAX_START_SPEED_M_S
+                || snapshot.cube_angular_speed_rad_s()
+                    > PICK_MAX_START_ANGULAR_SPEED_RAD_S
+            {
+                return Err(SkillError::Precondition(
+                    "pick_cube requires a stationary cube".to_owned(),
+                ));
+            }
         }
         if matches!(goal.skill, SkillKind::HoldCube)
             && snapshot.cube_speed_m_s() > self.options.max_cube_speed_m_s
@@ -655,7 +704,9 @@ impl SkillManager {
         snapshot: &StateSnapshot,
         include_queued: bool,
     ) -> bool {
-        let mut held = self.cube_held || hand_cube_contact_count(snapshot) >= 2;
+        let mut held = self.cube_held
+            || (side_cube_contact_count(snapshot, ArmSide::Left) > 0
+                && side_cube_contact_count(snapshot, ArmSide::Right) > 0);
         let apply = |held: &mut bool, skill: SkillKind| match skill {
             SkillKind::HoldCube => *held = true,
             SkillKind::Home | SkillKind::PlaceCube | SkillKind::HandOpen => {
@@ -692,7 +743,7 @@ impl SkillManager {
         let dt_ms = self.options.control_dt_s * 1000.0;
 
         if active.unwind.is_some() {
-            let done = self.step_unwind(now_ms, &mut events);
+            let done = self.step_unwind(now_ms, snapshot, &mut events);
             let command = if done {
                 None
             } else {
@@ -766,6 +817,7 @@ impl SkillManager {
             self.begin_failure(
                 SkillFailure::TtlExpired { ttl_ms },
                 now_ms,
+                snapshot,
                 &mut events,
             );
             return self.post_failure_step(seq, events);
@@ -774,12 +826,20 @@ impl SkillManager {
             self.begin_failure(
                 SkillFailure::Timeout { timeout_ms },
                 now_ms,
+                snapshot,
                 &mut events,
             );
             return self.post_failure_step(seq, events);
         }
+        if let Some(active_mut) = self.active.as_mut()
+            && matches!(active_mut.goal.skill, SkillKind::PickCube)
+        {
+            active_mut.phase = pick_cube_phase(elapsed_ms);
+        }
 
-        let measurement = measure_completion(active, snapshot, &self.options);
+        let active = self.active.as_ref().expect("active exists");
+        let measurement =
+            measure_completion(active, snapshot, &self.options, elapsed_ms);
         self.active
             .as_mut()
             .expect("active exists")
@@ -795,13 +855,18 @@ impl SkillManager {
             let stalled = elapsed_ms
                 .saturating_sub(active_mut.last_progress_elapsed_ms)
                 as f64;
-            (stalled >= self.options.max_stall_ms && !measurement.complete)
+            let stall_suppressed = active_mut.goal.skill == SkillKind::PickCube
+                && measurement.error <= 0.05;
+            (stalled >= self.options.max_stall_ms
+                && !measurement.complete
+                && !stall_suppressed)
                 .then_some(stalled)
         };
         if let Some(stalled_ms) = stalled_ms {
             self.begin_failure(
                 SkillFailure::Stalled { stalled_ms },
                 now_ms,
+                snapshot,
                 &mut events,
             );
             return self.post_failure_step(seq, events);
@@ -821,6 +886,9 @@ impl SkillManager {
                     SkillKind::HoldCube => {
                         self.cube_held = true;
                         self.clear_rotation_history();
+                    }
+                    SkillKind::PickCube => {
+                        self.cube_held = false;
                     }
                     SkillKind::Home
                     | SkillKind::PlaceCube
@@ -935,6 +1003,7 @@ impl SkillManager {
         &mut self,
         failure: SkillFailure,
         now_ms: u64,
+        snapshot: &StateSnapshot,
         events: &mut Vec<SkillEvent>,
     ) {
         let Some(mut active) = self.active.take() else {
@@ -988,13 +1057,14 @@ impl SkillManager {
         }
         self.active = Some(active);
         if unwind_ticks == 0 {
-            self.finish_unwind(now_ms, events);
+            self.finish_unwind(now_ms, snapshot, events);
         }
     }
 
     fn step_unwind(
         &mut self,
         now_ms: u64,
+        snapshot: &StateSnapshot,
         events: &mut Vec<SkillEvent>,
     ) -> bool {
         let Some(active) = self.active.as_mut() else {
@@ -1008,11 +1078,16 @@ impl SkillManager {
             return false;
         }
         unwind.remaining_ticks = 1;
-        self.finish_unwind(now_ms, events);
+        self.finish_unwind(now_ms, snapshot, events);
         true
     }
 
-    fn finish_unwind(&mut self, now_ms: u64, _events: &mut Vec<SkillEvent>) {
+    fn finish_unwind(
+        &mut self,
+        now_ms: u64,
+        snapshot: &StateSnapshot,
+        _events: &mut Vec<SkillEvent>,
+    ) {
         let Some(active) = self.active.as_mut() else {
             return;
         };
@@ -1028,6 +1103,9 @@ impl SkillManager {
             active.best_error = f64::INFINITY;
             active.completion_ticks = 0;
             active.phase = initial_phase(&active.goal.skill);
+            active.start_cube_position_m = snapshot.cube.position_m;
+            active.start_hinge_angle_rad = face_from_goal(&active.goal.params)
+                .and_then(|face| snapshot.hinge_angle_rad(face));
         } else {
             self.active = None;
         }
@@ -1056,7 +1134,8 @@ impl SkillManager {
         paused: bool,
         phase: SkillPhase,
     ) -> PolicyCommand {
-        let (target_ee, target_hand) = policy_targets(&active.goal.params);
+        let elapsed_ms = active.active_elapsed_ms(now_ms);
+        let (target_ee, target_hand) = policy_targets_for(active, elapsed_ms);
         let remaining_ms = active
             .goal
             .ttl_ms
@@ -1212,6 +1291,7 @@ fn initial_phase(skill: &SkillKind) -> SkillPhase {
         SkillKind::Home
         | SkillKind::MoveEe
         | SkillKind::TouchCube
+        | SkillKind::PickCube
         | SkillKind::ApproachLayer => SkillPhase::Approach,
         SkillKind::HandOpen => SkillPhase::Execute,
         SkillKind::HandClose | SkillKind::GraspLayer => SkillPhase::Grasp,
@@ -1246,6 +1326,16 @@ fn validate_params(
             if *synergy != HandSynergy::Open => {}
         (SkillKind::TouchCube, SkillParams::TouchCube { target, .. }) => {
             validate_ee_pose("touch_cube.target", *target, options)?;
+        }
+        (SkillKind::PickCube, SkillParams::PickCube { lift_height_m, .. }) => {
+            if !lift_height_m.is_finite()
+                || !(0.03..=0.18).contains(lift_height_m)
+            {
+                return Err(SkillError::InvalidParameter {
+                    field: "pick_cube.lift_height_m".to_owned(),
+                    reason: "must be finite and in 0.03..=0.18 m".to_owned(),
+                });
+            }
         }
         (SkillKind::HoldCube, SkillParams::HoldCube { stabilizer, turner })
             if stabilizer != turner => {}
@@ -1433,6 +1523,7 @@ fn measure_completion(
     active: &ActiveSkill,
     snapshot: &StateSnapshot,
     options: &SkillManagerOptions,
+    elapsed_ms: u64,
 ) -> CompletionMeasurement {
     let contact_count = hand_cube_contact_count(snapshot);
     let cube_supported = cube_supported_by_table(snapshot);
@@ -1498,6 +1589,38 @@ fn measure_completion(
             evidence.orientation_error_rad = Some(orientation);
             let contact = side_cube_contact_count(snapshot, *side) > 0;
             (pose_ok && contact, error)
+        }
+        SkillParams::PickCube {
+            side,
+            lift_height_m,
+        } => {
+            let target_z = active.start_cube_position_m[2] + lift_height_m;
+            let height_error = (target_z - snapshot.cube.position_m[2]).abs();
+            let trajectory = pick_cube_trajectory(active, elapsed_ms);
+            let pose_error = trajectory.target_ee[side.index()]
+                .map(|target| {
+                    end_effector_completion(snapshot, *side, target, options).1
+                })
+                .unwrap_or(f64::INFINITY);
+            let error = if elapsed_ms >= PICK_GRASP_COMPLETE_MS {
+                evidence.position_error_m = Some(height_error);
+                height_error
+            } else {
+                evidence.position_error_m = Some(pose_error);
+                pose_error
+            };
+            let contact = opposed_pad_contacts(snapshot, *side);
+            let stable = snapshot.cube_speed_m_s() <= 0.20;
+            let lifted = snapshot.cube.position_m[2]
+                >= active.start_cube_position_m[2] + lift_height_m * 0.80;
+            (
+                elapsed_ms >= PICK_COMPLETE_MS
+                    && contact
+                    && !cube_supported
+                    && stable
+                    && lifted,
+                error,
+            )
         }
         SkillParams::HoldCube { .. } => {
             let left = side_cube_contact_count(snapshot, ArmSide::Left) > 0;
@@ -1674,6 +1797,116 @@ fn end_effector_pose(state: &EndEffectorState) -> EndEffectorPose {
     }
 }
 
+#[derive(Debug, Clone, Copy)]
+struct PickCubeTrajectory {
+    target_ee: [Option<EndEffectorPose>; 2],
+    target_hand: [HandSynergy; 2],
+}
+
+fn pick_cube_phase(elapsed_ms: u64) -> SkillPhase {
+    let shape_end = PICK_APPROACH_MS + PICK_SHAPE_MS;
+    let translate_end = shape_end + PICK_DESCEND_MS + PICK_TRANSLATE_MS;
+    let close_end = translate_end + PICK_CLOSE_MS;
+    if elapsed_ms < translate_end {
+        SkillPhase::Approach
+    } else if elapsed_ms < close_end {
+        SkillPhase::Grasp
+    } else if elapsed_ms < PICK_GRASP_COMPLETE_MS {
+        SkillPhase::Execute
+    } else {
+        SkillPhase::Hold
+    }
+}
+
+fn pick_cube_trajectory(
+    active: &ActiveSkill,
+    elapsed_ms: u64,
+) -> PickCubeTrajectory {
+    let SkillParams::PickCube {
+        side,
+        lift_height_m,
+    } = &active.goal.params
+    else {
+        return PickCubeTrajectory {
+            target_ee: [None, None],
+            target_hand: [HandSynergy::Open; 2],
+        };
+    };
+    let opening_sign = -side.x_sign();
+    let start_cube = active.start_cube_position_m;
+    let closed_low = EndEffectorPose {
+        position_m: [
+            start_cube[0] + opening_sign * 0.0106,
+            start_cube[1] + 0.005,
+            start_cube[2] + 0.0759,
+        ],
+        palm_normal: [0.0, 0.0, -1.0],
+        finger_direction: [0.0, -1.0, 0.0],
+    };
+    let open_low = EndEffectorPose {
+        position_m: [
+            start_cube[0] + opening_sign * 0.0166,
+            closed_low.position_m[1],
+            closed_low.position_m[2],
+        ],
+        ..closed_low
+    };
+    let mut open_high = open_low;
+    open_high.position_m[2] += 0.11;
+    let mut closed_high = closed_low;
+    closed_high.position_m[2] += *lift_height_m;
+    let shape_end = PICK_APPROACH_MS + PICK_SHAPE_MS;
+    let descend_end = shape_end + PICK_DESCEND_MS;
+    let translate_end = descend_end + PICK_TRANSLATE_MS;
+    let close_end = translate_end + PICK_CLOSE_MS;
+    let (target, hand) = if elapsed_ms < PICK_APPROACH_MS {
+        (open_high, HandSynergy::Open)
+    } else if elapsed_ms < shape_end {
+        (open_high, HandSynergy::PinchOpen)
+    } else if elapsed_ms < descend_end {
+        let t = (elapsed_ms - shape_end) as f64 / PICK_DESCEND_MS as f64;
+        (
+            interpolate_ee_pose(open_high, open_low, t),
+            HandSynergy::PinchOpen,
+        )
+    } else if elapsed_ms < translate_end {
+        let t = (elapsed_ms - descend_end) as f64 / PICK_TRANSLATE_MS as f64;
+        (
+            interpolate_ee_pose(open_low, closed_low, t),
+            HandSynergy::PinchOpen,
+        )
+    } else if elapsed_ms < close_end {
+        (closed_low, HandSynergy::Pinch)
+    } else if elapsed_ms < PICK_GRASP_COMPLETE_MS {
+        let t = (elapsed_ms - close_end) as f64 / PICK_LIFT_MS as f64;
+        (
+            interpolate_ee_pose(closed_low, closed_high, t),
+            HandSynergy::Pinch,
+        )
+    } else {
+        (closed_high, HandSynergy::Pinch)
+    };
+    let mut target_ee = [None, None];
+    target_ee[side.index()] = Some(target);
+    let mut target_hand = [HandSynergy::Open; 2];
+    target_hand[side.index()] = hand;
+    PickCubeTrajectory {
+        target_ee,
+        target_hand,
+    }
+}
+
+fn policy_targets_for(
+    active: &ActiveSkill,
+    elapsed_ms: u64,
+) -> ([Option<EndEffectorPose>; 2], [HandSynergy; 2]) {
+    if matches!(active.goal.skill, SkillKind::PickCube) {
+        let trajectory = pick_cube_trajectory(active, elapsed_ms);
+        return (trajectory.target_ee, trajectory.target_hand);
+    }
+    policy_targets(&active.goal.params)
+}
+
 fn policy_targets(
     params: &SkillParams,
 ) -> ([Option<EndEffectorPose>; 2], [HandSynergy; 2]) {
@@ -1687,6 +1920,7 @@ fn policy_targets(
         | SkillParams::TouchCube { side, target } => {
             ee[side.index()] = Some(*target);
         }
+        SkillParams::PickCube { .. } => {}
         SkillParams::Hand { side, synergy } => {
             hands[side.index()] = *synergy;
         }
@@ -1777,6 +2011,37 @@ fn side_cube_contact_count(snapshot: &StateSnapshot, side: ArmSide) -> usize {
         .count()
 }
 
+fn cube_pose_is_axis_aligned_upright(quaternion: [f64; 4]) -> bool {
+    let norm = quaternion
+        .iter()
+        .map(|value| value * value)
+        .sum::<f64>()
+        .sqrt();
+    if !norm.is_finite() || norm <= 0.5 {
+        return false;
+    }
+    let basis = quat_to_basis(quaternion);
+    basis.iter().flatten().all(|value| {
+        value.abs() <= PICK_AXIS_ALIGNMENT_TOLERANCE
+            || (1.0 - value.abs()).abs() <= PICK_AXIS_ALIGNMENT_TOLERANCE
+    }) && basis[2][2] >= 1.0 - PICK_AXIS_ALIGNMENT_TOLERANCE
+}
+
+fn opposed_pad_contacts(snapshot: &StateSnapshot, side: ArmSide) -> bool {
+    let prefix = side.as_str();
+    let has_pad = |digit: &str| {
+        let expected = format!("{prefix}_{digit}_pad");
+        snapshot.contacts.iter().any(|contact| {
+            contact_involves_side_and_cube(contact, side)
+                && [&contact.geom1, &contact.geom2]
+                    .into_iter()
+                    .flatten()
+                    .any(|name| name == &expected)
+        })
+    };
+    has_pad("thumb") && has_pad("pinky")
+}
+
 fn contact_involves_hand_and_cube(contact: &ContactSummary) -> bool {
     ArmSide::ALL
         .into_iter()
@@ -1831,6 +2096,154 @@ fn vector_norm(vector: [f64; 3]) -> f64 {
 
 fn distance3(left: [f64; 3], right: [f64; 3]) -> f64 {
     vector_norm([left[0] - right[0], left[1] - right[1], left[2] - right[2]])
+}
+
+fn interpolate_ee_pose(
+    start: EndEffectorPose,
+    end: EndEffectorPose,
+    t: f64,
+) -> EndEffectorPose {
+    let t = t.clamp(0.0, 1.0);
+    let mix = |left: f64, right: f64| left + (right - left) * t;
+    let rotation = quat_slerp(pose_quaternion(start), pose_quaternion(end), t);
+    let basis = quat_to_basis(rotation);
+    EndEffectorPose {
+        position_m: [
+            mix(start.position_m[0], end.position_m[0]),
+            mix(start.position_m[1], end.position_m[1]),
+            mix(start.position_m[2], end.position_m[2]),
+        ],
+        palm_normal: [basis[0][1], basis[1][1], basis[2][1]],
+        finger_direction: [-basis[0][2], -basis[1][2], -basis[2][2]],
+    }
+}
+
+fn pose_quaternion(pose: EndEffectorPose) -> [f64; 4] {
+    let normal = normalize3(pose.palm_normal).unwrap_or([0.0, 0.0, -1.0]);
+    let finger = normalize3(pose.finger_direction).unwrap_or([0.0, -1.0, 0.0]);
+    let mut z = [-finger[0], -finger[1], -finger[2]];
+    let projection = z[0] * normal[0] + z[1] * normal[1] + z[2] * normal[2];
+    z = [
+        z[0] - normal[0] * projection,
+        z[1] - normal[1] * projection,
+        z[2] - normal[2] * projection,
+    ];
+    let z = normalize3(z).unwrap_or([0.0, -1.0, 0.0]);
+    let x = [
+        normal[1] * z[2] - normal[2] * z[1],
+        normal[2] * z[0] - normal[0] * z[2],
+        normal[0] * z[1] - normal[1] * z[0],
+    ];
+    basis_to_quat([
+        [x[0], normal[0], z[0]],
+        [x[1], normal[1], z[1]],
+        [x[2], normal[2], z[2]],
+    ])
+}
+
+fn basis_to_quat(matrix: [[f64; 3]; 3]) -> [f64; 4] {
+    let trace = matrix[0][0] + matrix[1][1] + matrix[2][2];
+    let [w, x, y, z] = if trace > 0.0 {
+        let s = (trace + 1.0).sqrt() * 2.0;
+        [
+            0.25 * s,
+            (matrix[2][1] - matrix[1][2]) / s,
+            (matrix[0][2] - matrix[2][0]) / s,
+            (matrix[1][0] - matrix[0][1]) / s,
+        ]
+    } else if matrix[0][0] > matrix[1][1] && matrix[0][0] > matrix[2][2] {
+        let s = (1.0 + matrix[0][0] - matrix[1][1] - matrix[2][2]).sqrt() * 2.0;
+        [
+            (matrix[2][1] - matrix[1][2]) / s,
+            0.25 * s,
+            (matrix[0][1] + matrix[1][0]) / s,
+            (matrix[0][2] + matrix[2][0]) / s,
+        ]
+    } else if matrix[1][1] > matrix[2][2] {
+        let s = (1.0 + matrix[1][1] - matrix[0][0] - matrix[2][2]).sqrt() * 2.0;
+        [
+            (matrix[0][2] - matrix[2][0]) / s,
+            (matrix[0][1] + matrix[1][0]) / s,
+            0.25 * s,
+            (matrix[1][2] + matrix[2][1]) / s,
+        ]
+    } else {
+        let s = (1.0 + matrix[2][2] - matrix[0][0] - matrix[1][1]).sqrt() * 2.0;
+        [
+            (matrix[1][0] - matrix[0][1]) / s,
+            (matrix[0][2] + matrix[2][0]) / s,
+            (matrix[1][2] + matrix[2][1]) / s,
+            0.25 * s,
+        ]
+    };
+    normalize_quat([w, x, y, z])
+}
+
+fn quat_slerp(mut start: [f64; 4], mut end: [f64; 4], t: f64) -> [f64; 4] {
+    let dot = start[0] * end[0]
+        + start[1] * end[1]
+        + start[2] * end[2]
+        + start[3] * end[3];
+    if dot < 0.0 {
+        for value in &mut end {
+            *value = -*value;
+        }
+    }
+    let dot = (start[0] * end[0]
+        + start[1] * end[1]
+        + start[2] * end[2]
+        + start[3] * end[3])
+        .clamp(-1.0, 1.0);
+    if dot > 0.9995 {
+        for index in 0..4 {
+            start[index] += (end[index] - start[index]) * t;
+        }
+        return normalize_quat(start);
+    }
+    let theta = dot.acos();
+    let sine = theta.sin();
+    let start_weight = ((1.0 - t) * theta).sin() / sine;
+    let end_weight = (t * theta).sin() / sine;
+    normalize_quat(std::array::from_fn(|index| {
+        start[index] * start_weight + end[index] * end_weight
+    }))
+}
+
+fn normalize_quat(quaternion: [f64; 4]) -> [f64; 4] {
+    let norm = quaternion
+        .iter()
+        .map(|value| value * value)
+        .sum::<f64>()
+        .sqrt();
+    if norm <= f64::EPSILON {
+        [1.0, 0.0, 0.0, 0.0]
+    } else {
+        quaternion.map(|value| value / norm)
+    }
+}
+
+fn quat_to_basis(quaternion: [f64; 4]) -> [[f64; 3]; 3] {
+    let [w, x, y, z] = normalize_quat(quaternion);
+    let xx = x * x;
+    let yy = y * y;
+    let zz = z * z;
+    let xy = x * y;
+    let xz = x * z;
+    let yz = y * z;
+    let wx = w * x;
+    let wy = w * y;
+    let wz = w * z;
+    [
+        [1.0 - 2.0 * (yy + zz), 2.0 * (xy - wz), 2.0 * (xz + wy)],
+        [2.0 * (xy + wz), 1.0 - 2.0 * (xx + zz), 2.0 * (yz - wx)],
+        [2.0 * (xz - wy), 2.0 * (yz + wx), 1.0 - 2.0 * (xx + yy)],
+    ]
+}
+
+fn normalize3(vector: [f64; 3]) -> Option<[f64; 3]> {
+    let norm = vector_norm(vector);
+    (norm > f64::EPSILON)
+        .then(|| [vector[0] / norm, vector[1] / norm, vector[2] / norm])
 }
 
 fn vector_angle(left: [f64; 3], right: [f64; 3]) -> f64 {
@@ -1930,7 +2343,9 @@ mod tests {
                     velocity_rad_s: 0.0,
                 });
             }
-            for name in ["thumb_opposition", "thumb_mcp", "thumb_ip"] {
+            for name in
+                ["thumb_opposition", "thumb_flexion", "thumb_mcp", "thumb_ip"]
+            {
                 joints.push(JointState {
                     joint_id: joints.len(),
                     name: format!("{}_{name}", side.as_str()),
@@ -2522,5 +2937,273 @@ mod tests {
                 .iter()
                 .all(|event| event.status != SkillStatus::Done)
         );
+    }
+
+    #[test]
+    fn end_effector_interpolation_handles_opposed_finger_vectors() {
+        let start = EndEffectorPose {
+            position_m: [0.2, -0.12, 0.22],
+            palm_normal: [-1.0, 0.0, 0.0],
+            finger_direction: [0.0, 1.0, 0.0],
+        };
+        let end = EndEffectorPose {
+            position_m: [-0.01, -0.115, 0.1],
+            palm_normal: [0.0, 0.0, -1.0],
+            finger_direction: [0.0, -1.0, 0.0],
+        };
+        let at_start = interpolate_ee_pose(start, end, 0.0);
+        let at_end = interpolate_ee_pose(start, end, 1.0);
+        assert!(vector_angle(at_start.palm_normal, start.palm_normal) < 1e-9);
+        assert!(
+            vector_angle(at_start.finger_direction, start.finger_direction)
+                < 1e-9
+        );
+        assert!(vector_angle(at_end.palm_normal, end.palm_normal) < 1e-9);
+        assert!(
+            vector_angle(at_end.finger_direction, end.finger_direction) < 1e-9
+        );
+        let middle = interpolate_ee_pose(start, end, 0.5);
+        assert!(middle.position_m.iter().all(|value| value.is_finite()));
+        assert!((vector_norm(middle.palm_normal) - 1.0).abs() < 1e-9);
+        assert!((vector_norm(middle.finger_direction) - 1.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn pick_cube_waypoints_are_measured_and_monotonic() {
+        let snapshot = snapshot_at([0.2, -0.12, 0.22], [0.2, -0.12, 0.22]);
+        let spec = skills_config()
+            .skills
+            .get("pick_cube")
+            .cloned()
+            .expect("pick_cube spec");
+        let goal = SkillGoal {
+            id: 501,
+            skill: SkillKind::PickCube,
+            params: SkillParams::PickCube {
+                side: ArmSide::Right,
+                lift_height_m: 0.08,
+            },
+            ttl_ms: 12_000,
+        };
+        let active = ActiveSkill::new(goal, spec, 0, 0, &snapshot);
+        let approach = pick_cube_trajectory(&active, 0);
+        let target = approach.target_ee[1].expect("right target");
+        assert_eq!(approach.target_hand[1], HandSynergy::Open);
+        assert!((target.position_m[0] - (-0.0166)).abs() < 1e-12);
+        assert!((target.position_m[2] - 0.2144).abs() < 1e-12);
+
+        let shape_end = PICK_APPROACH_MS + PICK_SHAPE_MS;
+        let preshape = pick_cube_trajectory(&active, shape_end);
+        assert_eq!(preshape.target_hand[1], HandSynergy::PinchOpen);
+        let descent =
+            pick_cube_trajectory(&active, shape_end + PICK_DESCEND_MS / 2);
+        let descent_z = descent.target_ee[1].expect("descent").position_m[2];
+        assert!(descent_z > target.position_m[2] - 0.11);
+        assert!(descent_z < target.position_m[2]);
+
+        let close_start = shape_end + PICK_DESCEND_MS + PICK_TRANSLATE_MS;
+        let closed = pick_cube_trajectory(&active, close_start);
+        assert_eq!(closed.target_hand[1], HandSynergy::Pinch);
+        let lift = pick_cube_trajectory(
+            &active,
+            close_start + PICK_CLOSE_MS + PICK_LIFT_MS / 2,
+        );
+        let lift_z = lift.target_ee[1].expect("lift").position_m[2];
+        assert!(lift_z > closed.target_ee[1].expect("closed").position_m[2]);
+        assert!(lift_z < 0.19);
+
+        let settled = pick_cube_trajectory(&active, PICK_COMPLETE_MS);
+        assert_eq!(pick_cube_phase(PICK_COMPLETE_MS), SkillPhase::Hold);
+        assert!(
+            (settled.target_ee[1].expect("settled").position_m[2] - 0.1844)
+                .abs()
+                < 1e-12
+        );
+    }
+
+    #[test]
+    fn pick_cube_validates_height_support_and_free_hands() {
+        let state = snapshot_at([0.2, -0.12, 0.22], [0.2, -0.12, 0.22]);
+        let mut manager = skill_manager_with_completion();
+        let invalid = SkillGoal {
+            id: 510,
+            skill: SkillKind::PickCube,
+            params: SkillParams::PickCube {
+                side: ArmSide::Right,
+                lift_height_m: 0.01,
+            },
+            ttl_ms: 12_000,
+        };
+        assert!(matches!(
+            manager.submit(invalid, 0, &state),
+            Err(SkillError::InvalidParameter { .. })
+        ));
+
+        let goal = SkillGoal {
+            id: 511,
+            skill: SkillKind::PickCube,
+            params: SkillParams::PickCube {
+                side: ArmSide::Right,
+                lift_height_m: 0.08,
+            },
+            ttl_ms: 12_000,
+        };
+        let mut unsupported = state.clone();
+        unsupported.contacts.clear();
+        unsupported.cube.position_m[2] = 0.12;
+        assert!(matches!(
+            manager.submit(goal.clone(), 0, &unsupported),
+            Err(SkillError::Precondition(_))
+        ));
+
+        let mut tilted = state.clone();
+        tilted.cube.orientation_quat = [
+            std::f64::consts::FRAC_1_SQRT_2,
+            std::f64::consts::FRAC_1_SQRT_2,
+            0.0,
+            0.0,
+        ];
+        assert!(matches!(
+            manager.submit(goal.clone(), 0, &tilted),
+            Err(SkillError::Precondition(_))
+        ));
+
+        let mut yawed = state.clone();
+        yawed.cube.orientation_quat = [
+            22.5_f64.to_radians().cos(),
+            0.0,
+            0.0,
+            22.5_f64.to_radians().sin(),
+        ];
+        assert!(matches!(
+            manager.submit(goal.clone(), 0, &yawed),
+            Err(SkillError::Precondition(_))
+        ));
+
+        let mut moving = state.clone();
+        moving.cube.linear_velocity_m_s = [0.10, 0.0, 0.0];
+        assert!(matches!(
+            manager.submit(goal.clone(), 0, &moving),
+            Err(SkillError::Precondition(_))
+        ));
+
+        let mut occupied = state;
+        occupied.contacts.push(ContactSummary {
+            body1: Some("right_pinky_pad".to_owned()),
+            body2: Some("core".to_owned()),
+            geom1: Some("right_pinky_pad".to_owned()),
+            geom2: Some("core".to_owned()),
+            dist_m: 0.0,
+            pos_m: [0.0; 3],
+            normal: [1.0, 0.0, 0.0],
+            normal_force_n: 1.0,
+            total_force_n: 1.0,
+        });
+        assert!(matches!(
+            manager.submit(goal, 0, &occupied),
+            Err(SkillError::Precondition(_))
+        ));
+    }
+
+    #[test]
+    fn pick_cube_requires_distinct_opposed_pad_contacts() {
+        let mut state = snapshot_at([0.2, -0.12, 0.22], [0.2, -0.12, 0.22]);
+        let pad_contact = |body: &str, geom: &str| ContactSummary {
+            body1: Some(body.to_owned()),
+            body2: Some("core".to_owned()),
+            geom1: Some(geom.to_owned()),
+            geom2: Some("core".to_owned()),
+            dist_m: 0.0,
+            pos_m: [0.0; 3],
+            normal: [1.0, 0.0, 0.0],
+            normal_force_n: 1.0,
+            total_force_n: 1.0,
+        };
+        state
+            .contacts
+            .push(pad_contact("right_pinky_pad", "right_pinky_pad"));
+        state
+            .contacts
+            .push(pad_contact("right_pinky_pad", "right_pinky_pad"));
+        assert!(!opposed_pad_contacts(&state, ArmSide::Right));
+        state
+            .contacts
+            .push(pad_contact("right_thumb_pad", "right_thumb_pad"));
+        assert!(opposed_pad_contacts(&state, ArmSide::Right));
+        assert!(!opposed_pad_contacts(&state, ArmSide::Left));
+    }
+
+    #[test]
+    fn one_hand_contacts_do_not_satisfy_bimanual_layer_precondition() {
+        let mut manager = skill_manager_with_completion();
+        let mut state = snapshot_at([0.2, -0.12, 0.22], [0.2, -0.12, 0.22]);
+        for body in ["right_pinky_pad", "right_thumb_pad"] {
+            state.contacts.push(ContactSummary {
+                body1: Some(body.to_owned()),
+                body2: Some("core".to_owned()),
+                geom1: Some(body.to_owned()),
+                geom2: Some("core".to_owned()),
+                dist_m: 0.0,
+                pos_m: [0.0; 3],
+                normal: [1.0, 0.0, 0.0],
+                normal_force_n: 1.0,
+                total_force_n: 1.0,
+            });
+        }
+        let stabilize = SkillGoal {
+            id: 520,
+            skill: SkillKind::Stabilize,
+            params: SkillParams::Stabilize {
+                side: ArmSide::Left,
+                face: Face::U,
+            },
+            ttl_ms: 1_000,
+        };
+        assert!(matches!(
+            manager.submit(stabilize.clone(), 0, &state),
+            Err(SkillError::Precondition(_))
+        ));
+        manager.set_cube_held(true);
+        assert!(manager.submit(stabilize, 0, &state).is_ok());
+    }
+
+    #[test]
+    fn pick_cube_retry_refreshes_measured_origin() {
+        let mut skills = skills_config();
+        skills
+            .skills
+            .get_mut("pick_cube")
+            .expect("pick_cube")
+            .max_retries = 1;
+        let mut manager = SkillManager::new(
+            skills,
+            SkillManagerOptions {
+                completion_ticks: 1,
+                unwind_ticks: 0,
+                max_stall_ms: 10_000.0,
+                ..SkillManagerOptions::default()
+            },
+        );
+        let initial = snapshot_at([0.2, -0.12, 0.22], [0.2, -0.12, 0.22]);
+        let goal = SkillGoal {
+            id: 530,
+            skill: SkillKind::PickCube,
+            params: SkillParams::PickCube {
+                side: ArmSide::Right,
+                lift_height_m: 0.08,
+            },
+            ttl_ms: 5_000,
+        };
+        manager.submit(goal, 0, &initial).expect("pick goal");
+        let mut moved = initial;
+        moved.cube.position_m = [0.01, -0.11, 0.04];
+        let retried = manager.step(1_100, &moved);
+        assert!(retried.events.iter().any(|event| {
+            event.status == SkillStatus::Running
+                && event.phase == SkillPhase::Unwind
+        }));
+        let active = manager.active.as_ref().expect("retry active");
+        assert_eq!(active.attempt, 2);
+        assert_eq!(active.start_cube_position_m, moved.cube.position_m);
     }
 }
