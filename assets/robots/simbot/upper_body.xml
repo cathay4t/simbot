@@ -11,6 +11,9 @@
       <default class="robot_torso_geom">
         <geom density="450" friction="0.65 0.012 0.0003"/>
       </default>
+      <default class="robot_detail">
+        <geom contype="0" conaffinity="0" mass="0"/>
+      </default>
       <default class="robot_head_geom">
         <geom density="500" friction="0.55 0.012 0.0003"/>
       </default>
@@ -101,24 +104,36 @@
   </default>
 
   <asset>
-    <material name="robot_shell" rgba="0.58 0.64 0.70 1"
-              specular="0.35" shininess="0.55"/>
-    <material name="robot_joint" rgba="0.16 0.18 0.21 1"
-              specular="0.45" shininess="0.65"/>
-    <material name="robot_torso_mat" rgba="0.34 0.39 0.45 1"
-              specular="0.25" shininess="0.45"/>
-    <material name="robot_pedestal_mat" rgba="0.12 0.13 0.15 1"
-              specular="0.15" shininess="0.25"/>
-    <material name="robot_head_mat" rgba="0.66 0.70 0.74 1"
-              specular="0.35" shininess="0.55"/>
-    <material name="robot_palm" rgba="0.78 0.76 0.72 1"
-              specular="0.15" shininess="0.25"/>
-    <material name="robot_skin" rgba="0.72 0.69 0.64 1"
-              specular="0.12" shininess="0.2"/>
-    <material name="robot_rubber" rgba="0.07 0.07 0.08 1"
-              specular="0.05" shininess="0.1"/>
-    <material name="robot_eye" rgba="0.18 0.62 0.86 1"
-              specular="0.75" shininess="0.85"/>
+    <material name="robot_shell" rgba="0.90 0.92 0.95 1"
+              specular="0.45" shininess="0.55"/>
+    <material name="robot_joint" rgba="0.14 0.18 0.26 1"
+              specular="0.40" shininess="0.60"/>
+    <material name="robot_torso_mat" rgba="0.76 0.83 0.91 1"
+              specular="0.28" shininess="0.45"/>
+    <material name="robot_pedestal_mat" rgba="0.17 0.21 0.28 1"
+              specular="0.20" shininess="0.30"/>
+    <material name="robot_head_mat" rgba="0.94 0.95 0.97 1"
+              specular="0.45" shininess="0.55"/>
+    <material name="robot_chest" rgba="0.58 0.75 0.92 1"
+              specular="0.30" shininess="0.45"/>
+    <material name="robot_palm" rgba="0.95 0.90 0.83 1"
+              specular="0.14" shininess="0.22"/>
+    <material name="robot_skin" rgba="0.97 0.93 0.87 1"
+              specular="0.12" shininess="0.20"/>
+    <material name="robot_rubber" rgba="0.09 0.10 0.12 1"
+              specular="0.05" shininess="0.10"/>
+    <material name="robot_eye" rgba="0.30 0.90 1.00 1" emission="0.75"
+              specular="0.70" shininess="0.85"/>
+    <material name="robot_eye_glint" rgba="1.00 1.00 1.00 1"
+              emission="0.90" specular="0.10" shininess="0.10"/>
+    <material name="robot_visor" rgba="0.04 0.07 0.12 1"
+              specular="0.60" shininess="0.80"/>
+    <material name="robot_accent" rgba="0.14 0.68 0.80 1"
+              specular="0.35" shininess="0.50"/>
+    <material name="robot_blush" rgba="0.98 0.60 0.58 1"
+              specular="0.10" shininess="0.15"/>
+    <material name="robot_heart" rgba="0.98 0.42 0.38 1" emission="0.45"
+              specular="0.25" shininess="0.35"/>
   </asset>
 
   <worldbody>
@@ -129,56 +144,123 @@
             fromto="0 0 -0.690 0 0 -0.020" size="0.060"
             material="robot_pedestal_mat" class="robot_torso_geom"/>
       <geom name="robot_pedestal_base" type="ellipsoid" pos="0 0 -0.712"
-            size="0.105 0.085 0.038" material="robot_pedestal_mat"
+            size="0.105 0.085 0.038" material="robot_accent"
             class="robot_torso_geom"/>
+      <geom name="robot_pedestal_band" type="ellipsoid" pos="0 0 -0.060"
+            size="0.068 0.068 0.016" material="robot_accent"
+            class="robot_detail"/>
       <geom name="robot_waist" type="ellipsoid" pos="0 0 0.060"
-            size="0.095 0.060 0.055" material="robot_pedestal_mat"
+            size="0.095 0.060 0.055" material="robot_shell"
             class="robot_torso_geom"/>
+      <geom name="robot_waist_band" type="ellipsoid" pos="0 0 0.085"
+            size="0.100 0.064 0.016" material="robot_accent"
+            class="robot_detail"/>
       <geom name="robot_torso" type="ellipsoid" pos="0 0 0.235"
-            size="0.150 0.070 0.190" material="robot_torso_mat"
+            size="0.140 0.066 0.175" material="robot_torso_mat"
             class="robot_torso_geom"/>
-      <geom name="robot_chest" type="ellipsoid" pos="0 0.015 0.335"
-            size="0.125 0.050 0.090" material="robot_torso_mat"
+      <geom name="robot_chest" type="ellipsoid" pos="0 0.015 0.330"
+            size="0.118 0.048 0.085" material="robot_torso_mat"
             class="robot_torso_geom"/>
-      <!-- Smooth visual shells blend the torso into the shoulders and plates. -->
-      <geom name="robot_shoulders" type="ellipsoid" pos="0 0.020 0.380"
-            size="0.200 0.052 0.052" material="robot_torso_mat"
-            contype="0" conaffinity="0" mass="0"/>
+      <!-- Smooth visual shells and friendly face/chest details. -->
+      <geom name="robot_shoulders" type="ellipsoid" pos="0 0.018 0.380"
+            size="0.190 0.050 0.045" material="robot_shell"
+            class="robot_detail"/>
       <geom name="robot_chest_plate" type="ellipsoid" pos="0 0.052 0.310"
-            size="0.090 0.018 0.075" material="robot_shell"
+            size="0.082 0.017 0.068" material="robot_chest"
             class="robot_torso_geom"/>
-      <geom name="robot_back_plate" type="ellipsoid" pos="0 -0.052 0.305"
-            size="0.105 0.018 0.090" material="robot_shell"
-            contype="0" conaffinity="0" mass="0"/>
+      <geom name="robot_chest_screen" type="ellipsoid" pos="0 0.065 0.315"
+            size="0.050 0.010 0.042" material="robot_visor"
+            class="robot_detail"/>
+      <geom name="robot_heart_left" type="sphere" pos="-0.009 0.070 0.323"
+            size="0.0115" material="robot_heart" class="robot_detail"/>
+      <geom name="robot_heart_right" type="sphere" pos="0.009 0.070 0.323"
+            size="0.0115" material="robot_heart" class="robot_detail"/>
+      <geom name="robot_heart_tip" type="ellipsoid" pos="0 0.069 0.303"
+            size="0.013 0.006 0.014" material="robot_heart"
+            class="robot_detail"/>
+      <geom name="robot_status_left" type="sphere" pos="-0.023 0.069 0.268"
+            size="0.005" material="robot_accent" class="robot_detail"/>
+      <geom name="robot_status_right" type="sphere" pos="0.023 0.069 0.268"
+            size="0.005" material="robot_accent" class="robot_detail"/>
+      <geom name="robot_back_plate" type="ellipsoid" pos="0 -0.048 0.310"
+            size="0.100 0.016 0.085" material="robot_shell"
+            class="robot_detail"/>
+      <geom name="robot_back_key_stem" type="capsule"
+            fromto="0 -0.060 0.315 0 -0.096 0.315" size="0.005"
+            material="robot_accent" class="robot_detail"/>
+      <geom name="robot_back_key_left" type="ellipsoid"
+            pos="-0.015 -0.099 0.315" size="0.014 0.006 0.024"
+            material="robot_accent" class="robot_detail"/>
+      <geom name="robot_back_key_right" type="ellipsoid"
+            pos="0.015 -0.099 0.315" size="0.014 0.006 0.024"
+            material="robot_accent" class="robot_detail"/>
       <geom name="neck_collar" type="capsule" fromto="0 0 0.405 0 0 0.465"
-            size="0.034" material="robot_joint" contype="0" conaffinity="0"
-            mass="0"/>
+            size="0.034" material="robot_shell" class="robot_detail"/>
+      <geom name="neck_collar_ring" type="ellipsoid" pos="0 0 0.463"
+            size="0.041 0.041 0.012" material="robot_accent"
+            class="robot_detail"/>
       <body name="neck_pan" pos="0 0 0.492" childclass="robot">
         <joint name="neck_pan" class="robot_neck_joint" axis="0 0 1"
                range="-1.2 1.2"/>
         <geom name="neck_base" type="capsule" fromto="0 0 -0.020 0 0 0.035"
-              size="0.028" material="robot_joint" class="robot_arm_geom"/>
+              size="0.028" material="robot_shell" class="robot_arm_geom"/>
         <body name="neck_tilt" pos="0 0 0.070" childclass="robot">
           <joint name="neck_tilt" class="robot_neck_joint" axis="-1 0 0"
                  range="-0.35 1.35"/>
           <geom name="neck_tilt_geom" type="sphere" size="0.032"
-                material="robot_joint" class="robot_arm_geom"/>
+                material="robot_accent" class="robot_arm_geom"/>
           <body name="head" pos="0 0.020 0.050" childclass="robot">
             <geom name="head_shell" type="ellipsoid" pos="0 0.012 0.015"
-                  size="0.076 0.078 0.082" material="robot_head_mat"
+                  size="0.083 0.081 0.088" material="robot_head_mat"
                   class="robot_head_geom"/>
-            <geom name="head_visor" type="ellipsoid" pos="0 0.086 0.020"
-                  size="0.060 0.018 0.034"
-                  material="robot_joint" contype="0" conaffinity="0"
-                  mass="0"/>
-            <geom name="eye_left_lens" type="sphere"
-                  pos="-0.0325 0.102 0.020" size="0.009"
-                  material="robot_eye" contype="0" conaffinity="0"
-                  mass="0"/>
-            <geom name="eye_right_lens" type="sphere"
-                  pos="0.0325 0.102 0.020" size="0.009"
-                  material="robot_eye" contype="0" conaffinity="0"
-                  mass="0"/>
+            <geom name="head_visor" type="ellipsoid" pos="0 0.078 0.016"
+                  size="0.058 0.020 0.041"
+                  material="robot_visor" class="robot_detail"/>
+            <geom name="eye_left_lens" type="ellipsoid"
+                  pos="-0.026 0.093 0.017" size="0.012 0.006 0.014"
+                  material="robot_eye" class="robot_detail"/>
+            <geom name="eye_right_lens" type="ellipsoid"
+                  pos="0.026 0.093 0.017" size="0.012 0.006 0.014"
+                  material="robot_eye" class="robot_detail"/>
+            <geom name="eye_left_glint" type="sphere"
+                  pos="-0.0215 0.0985 0.022" size="0.0032"
+                  material="robot_eye_glint" class="robot_detail"/>
+            <geom name="eye_right_glint" type="sphere"
+                  pos="0.0305 0.0985 0.022" size="0.0032"
+                  material="robot_eye_glint" class="robot_detail"/>
+            <geom name="mouth_left" type="sphere"
+                  pos="-0.005 0.0965 -0.001" size="0.0030"
+                  material="robot_eye" class="robot_detail"/>
+            <geom name="mouth_center" type="sphere"
+                  pos="0 0.0972 -0.0045" size="0.0030"
+                  material="robot_eye" class="robot_detail"/>
+            <geom name="mouth_right" type="sphere"
+                  pos="0.005 0.0965 -0.001" size="0.0030"
+                  material="robot_eye" class="robot_detail"/>
+            <geom name="cheek_left" type="ellipsoid"
+                  pos="-0.047 0.073 -0.012" size="0.010 0.004 0.006"
+                  material="robot_blush" class="robot_detail"/>
+            <geom name="cheek_right" type="ellipsoid"
+                  pos="0.047 0.073 -0.012" size="0.010 0.004 0.006"
+                  material="robot_blush" class="robot_detail"/>
+            <geom name="ear_left" type="ellipsoid"
+                  pos="-0.083 0.006 0.010" size="0.014 0.020 0.024"
+                  material="robot_accent" class="robot_detail"/>
+            <geom name="ear_right" type="ellipsoid"
+                  pos="0.083 0.006 0.010" size="0.014 0.020 0.024"
+                  material="robot_accent" class="robot_detail"/>
+            <geom name="ear_left_dot" type="sphere"
+                  pos="-0.093 0.006 0.010" size="0.006"
+                  material="robot_shell" class="robot_detail"/>
+            <geom name="ear_right_dot" type="sphere"
+                  pos="0.093 0.006 0.010" size="0.006"
+                  material="robot_shell" class="robot_detail"/>
+            <geom name="antenna_stem" type="capsule"
+                  fromto="0 0 0.092 0 0 0.118" size="0.004"
+                  material="robot_joint" class="robot_detail"/>
+            <geom name="antenna_tip" type="sphere"
+                  pos="0 0 0.123" size="0.011"
+                  material="robot_heart" class="robot_detail"/>
             <!-- Exactly two perception cameras, 65 mm baseline, 70 deg horizontal FOV at 4:3. -->
             <camera name="eye_left" pos="-0.0325 0.118 0.020" xyaxes="1 0 0 0 0 1" fovy="55.5"/>
             <camera name="eye_right" pos="0.0325 0.118 0.020" xyaxes="1 0 0 0 0 1" fovy="55.5"/>
